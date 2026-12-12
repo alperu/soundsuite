@@ -49,34 +49,10 @@ export async function POST(
 
     const config = await getConfig();
 
-    // 5. Instantiate embedding provider (same pattern as reindex-pages)
-    let embeddingProvider: import('@/lib/ingestion/embedding-provider').EmbeddingProvider;
-    switch (config.embeddingProvider) {
-      case 'openai': {
-        const { OpenAIEmbeddingProvider } = await import('@/lib/ingestion/openai-embedding-provider');
-        embeddingProvider = new OpenAIEmbeddingProvider(config.openaiApiKey || '', config.embeddingModel);
-        break;
-      }
-      case 'claude': {
-        const { ClaudeEmbeddingProvider } = await import('@/lib/ingestion/claude-embedding-provider');
-        embeddingProvider = new ClaudeEmbeddingProvider(config.claudeApiKey || '', config.embeddingModel);
-        break;
-      }
-      case 'ollama': {
-        const { OllamaEmbeddingProvider } = await import('@/lib/ingestion/ollama-embedding-provider');
-        embeddingProvider = new OllamaEmbeddingProvider({
-          host: config.ollamaHost || 'http://localhost:11434',
-          model: config.ollamaModel || config.embeddingModel || 'all-minilm',
-          useOrchestrator: !!config.embeddingUseOrchestrator,
-        });
-        break;
-      }
-      default: {
-        const { TransformersEmbeddingProvider } = await import('@/lib/ingestion/transformers-embedding-provider');
-        embeddingProvider = new TransformersEmbeddingProvider(config.embeddingModel);
-        break;
-      }
-    }
+    // 5. Same provider the pipeline uses (routing policy and OpenRouter
+    //    included), so draft vectors land in the corpus's vector space.
+    const { createEmbeddingProvider } = await import('@/lib/ingestion/embedding-provider-factory');
+    const embeddingProvider = await createEmbeddingProvider(config, 'draft-index');
 
     // 6. Chunk the draft text
     // Treat the entire draft as a single "page 1" so chunkPages can handle it

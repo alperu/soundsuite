@@ -10,7 +10,9 @@
  */
 
 import { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { PublicConfig, ModelDownloadInfo } from '@/lib/db/config';
+import { OPENROUTER_EMBEDDING_MODELS } from '@/lib/openrouter/models';
 
 interface AdminSettingsProps {
   initialConfig: PublicConfig;
@@ -46,7 +48,16 @@ const PROVIDER_MODELS: Record<string, Array<{ name: string; label: string; size:
     { name: 'bge-m3', label: 'bge-m3 (1024 dims, 8K context, multilingual)', size: 1200 * 1024 * 1024 },
     { name: 'all-minilm', label: 'all-minilm (384 dims, lightweight)', size: 46 * 1024 * 1024 },
   ],
+  // Hosted. Saving this provider also writes `openRouterEmbeddingModel`, the
+  // field the pipeline reads for OpenRouter.
+  openrouter: OPENROUTER_EMBEDDING_MODELS.map((m) => ({
+    name: m.id,
+    label: `${m.label} (${m.dims} dims, $${m.pricePerMTokens}/M tokens)`,
+    size: 0,
+  })),
 };
+
+type EmbeddingProviderId = 'transformers' | 'openai' | 'claude' | 'ollama' | 'openrouter';
 
 // Code-aware embedding models for the ss-code-embedding role. Separate from
 // the text embedding models above — used for agent/code search. Ollama only.
@@ -90,9 +101,14 @@ export default function AdminSettings({ initialConfig, initialModelDownloads }: 
   const requiresOllamaHost = config.embeddingProvider === 'ollama';
 
   // Handle provider change
-  const handleProviderChange = (provider: 'transformers' | 'openai' | 'claude' | 'ollama') => {
+  const handleProviderChange = (provider: EmbeddingProviderId) => {
     const newModels = PROVIDER_MODELS[provider];
-    const defaultModel = newModels[0]?.name || '';
+    // OpenRouter: start from the model the OpenRouter page already chose.
+    const keepOpenRouterModel =
+      provider === 'openrouter' && newModels.some((m) => m.name === config.openRouterEmbeddingModel);
+    const defaultModel = keepOpenRouterModel
+      ? (config.openRouterEmbeddingModel as string)
+      : newModels[0]?.name || '';
     
     setConfig({
       ...config,
@@ -352,6 +368,24 @@ export default function AdminSettings({ initialConfig, initialModelDownloads }: 
               </div>
             </div>
           </label>
+
+          <label className="flex items-start p-4 border rounded-lg cursor-pointer hover:bg-gray-50">
+            <input
+              type="radio"
+              name="provider"
+              value="openrouter"
+              checked={config.embeddingProvider === 'openrouter'}
+              onChange={() => handleProviderChange('openrouter')}
+              className="mt-1 h-4 w-4 text-blue-600"
+            />
+            <div className="ml-3">
+              <div className="font-medium text-gray-900">OpenRouter (Cloud)</div>
+              <div className="text-sm text-gray-600">
+                Every embedding goes to OpenRouter, for indexing and for search. No Ollama or sidecar needed.
+                Uses the key and settings on the OpenRouter page.
+              </div>
+            </div>
+          </label>
         </div>
       </div>
 
@@ -374,6 +408,13 @@ export default function AdminSettings({ initialConfig, initialModelDownloads }: 
             </option>
           ))}
         </select>
+
+        {config.embeddingProvider === 'openrouter' && !config.openRouterEnabled && (
+          <div className="mt-4 p-3 bg-yellow-50 border border-yellow-300 rounded text-sm text-yellow-800">
+            OpenRouter is off. Turn it on and set its key on the{' '}
+            <Link href="/admin/openrouter" className="underline">OpenRouter page</Link> first. Save will refuse until then.
+          </div>
+        )}
 
         {/* Ollama Model Install Instructions */}
         {config.embeddingProvider === 'ollama' && (

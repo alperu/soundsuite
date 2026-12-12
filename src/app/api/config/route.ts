@@ -156,6 +156,25 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // 'openrouter' must not fall back silently: the factory builds a local
+    // transformers provider when OpenRouter is off, which would index into a
+    // different vector space than the operator chose.
+    if (body.embeddingProvider === 'openrouter') {
+      if (!currentConfig.openRouterEnabled) {
+        return NextResponse.json(
+          { error: 'OpenRouter is turned off. Enable it on the OpenRouter admin page before choosing it for embeddings.' },
+          { status: 400 },
+        );
+      }
+      const { OPENROUTER_EMBEDDING_MODELS } = await import('@/lib/openrouter/models');
+      if (!OPENROUTER_EMBEDDING_MODELS.some((m) => m.id === body.embeddingModel)) {
+        return NextResponse.json(
+          { error: `Unknown OpenRouter embedding model: ${body.embeddingModel}` },
+          { status: 400 },
+        );
+      }
+    }
+
     if (body.embeddingProvider === 'ollama' && !body.ollamaHost && !body.embeddingUseOrchestrator) {
       return NextResponse.json(
         { error: 'Ollama host URL is required when using Ollama provider (unless Orchestrator is enabled)' },
@@ -183,6 +202,9 @@ export async function POST(request: NextRequest) {
     await updateConfig({
       embeddingProvider: body.embeddingProvider,
       embeddingModel: body.embeddingModel,
+      // The pipeline reads the OpenRouter model from this field, so keep the
+      // two in step when OpenRouter is the embedding provider.
+      ...(body.embeddingProvider === 'openrouter' ? { openRouterEmbeddingModel: body.embeddingModel } : {}),
       // Write-only: only a non-empty string reaches the store (see keyWrites).
       openaiApiKey: keyWrites.openaiApiKey,
       claudeApiKey: keyWrites.claudeApiKey,
