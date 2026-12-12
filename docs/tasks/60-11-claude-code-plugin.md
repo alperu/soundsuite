@@ -22,7 +22,11 @@ Anything that ends up in the conversation goes to the model provider. So the plu
 puts real values **into** the conversation. Hooks may mask, block, or write to local files
 and the browser; never restore into context.
 
-## Hook facts (Claude Code hooks reference, checked 2026-12-12)
+## Hook facts (Claude Code hooks reference)
+
+Read on 2026-12-12: the `UserPromptSubmit` and `PostToolUse` decision sections and
+`PreToolUse` `updatedInput`. **Not yet read:** `PreToolUse` deny and the `Stop` input
+(`transcript_path`); check them before building.
 
 | Hook | Can do | Cannot do |
 |---|---|---|

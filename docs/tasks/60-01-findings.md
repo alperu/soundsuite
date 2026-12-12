@@ -27,14 +27,18 @@ run in an isolated folder, not in the app. All input text was synthetic.
 
 # Part 2: in the app (branch `spike/60-rehydra`, 2026-12-12)
 
-All text synthetic. Branch commit `016c5dc5` holds the config changes below.
+All text synthetic. Branch commits hold the config changes below. Lockfile note: npm 11.20 drops the 13
+`tokenizers-*` platform entries on **any** install against this lockfile (checked: it happens
+with no package added). The branch restores them from main, so its lockfile diff only adds
+rehydra and its deps. Do the same when this lands. Tests: the 7 ingestion suites that fail on
+the branch fail the same way on main; the branch adds one passing suite.
 
 | # | Question | Result |
 |---|---|---|
 | 2 | Two ONNX runtimes | npm nests rehydra's `onnxruntime-node` 1.31.1 under `rehydra/node_modules`; the app keeps 1.14.0 at top level. Both loaded in one Node process on macOS. rehydra imports ONNX **lazily**, only when NER is on, so regex-only mode never loads it. |
 | 3 | `next build` | Passes with `rehydra` added to `serverExternalPackages`. Standalone output traces rehydra and its nested ONNX package. A test route ran in the standalone server and masked an email. |
 | 4 | Jest | Fails as-is (`Unexpected token 'export'`, ESM). Passes after adding `rehydra` to `transformIgnorePatterns` in `jest.config.js`. |
-| 5 | Docker image | Not built. Regex-only adds pure JS. If NER is turned on: the runner stage copies `onnxruntime-node` by hand because tracing missed `libonnxruntime.so` before; the nested 1.31.1 copy will need the same check, plus about 45 MB for the Linux library. |
+| 5 | Docker image | Built locally (arm64, not deployed) from the branch. `npm ci` passed. rehydra adds **1.5 MB** to the image. Regex-only masking ran inside the container. **NER would fail in the image:** tracing copied the nested `onnxruntime-node` 1.31.1 binding but not its `libonnxruntime.so.1` (the same problem the Dockerfile already works around for 1.14.0). If NER is turned on, add a matching copy step. |
 | 6 | Model cache | `~/Library/Caches/rehydra` (macOS), `$XDG_CACHE_HOME/rehydra` or `~/.cache/rehydra` (Linux). Quantized model: 282 MB, downloaded from Hugging Face (`tjruesch/xlm-roberta-base-ner-hrl-onnx`). First download took about 7 minutes here. For Docker: bake it into the image or mount the folder; set `autoDownload: false`. |
 | 7 | Turkish NER | The model card lists 10 training languages; **Turkish is not one** ([Davlan/xlm-roberta-base-ner-hrl](https://huggingface.co/Davlan/xlm-roberta-base-ner-hrl)). Even so, on 2 synthetic Turkish sentences it found all 4 persons, the company and the place. It also took a role word ("Tanık") into one person span. Too small a test to trust; the case-DB list stays the main source for names. |
 | 9 | Placeholder survival per model | See below. |
@@ -43,7 +47,9 @@ All text synthetic. Branch commit `016c5dc5` holds the config changes below.
 ## Placeholder survival (item 9)
 
 OpenRouter, 2026-12-12, total cost **$0.46**. Six models × two formats × three tasks × two
-runs. The masked passage had 9 placeholders (4 persons, company, SSN, phone, address, cause
+runs = 72 calls, plus 24 reruns for DeepSeek and Gemini with a higher token limit (96 calls).
+About 72 replies were complete; the rest were empty or cut by the token limit. One short
+passage only, so read these as a first signal, not a guarantee. The masked passage had 9 placeholders (4 persons, company, SSN, phone, address, cause
 number). Tasks: a 5-sentence summary, JSON output, and a second turn that refers back to the
 first.
 
@@ -60,10 +66,10 @@ Formats: `xml` = rehydra default `<PII type="PERSON" id="k9x2"/>`; `br` = `[PERS
 
 What this means:
 
-- No model changed, merged or invented a placeholder in 168 replies. The lenient matcher in
-  60-05 is a safety net, not the main path.
+- No model changed, merged or invented a placeholder in this test. The lenient matcher in
+  60-05 stays as a safety net. Re-run this test with real-length passages in 60-08.
 - **Use the bracket form `[PERSON k9x2]` everywhere** (chat, JSON, MCP). The XML form broke
-  JSON once; the bracket form never did. rehydra's `tagFormat` cannot drop the quotes, so we
+  JSON once; the bracket form did not in this test. rehydra's `tagFormat` cannot drop the quotes, so we
   rewrite tags to brackets after `anonymize()` and back before `rehydrate()` (60-05).
 - Replies can stop mid-placeholder when a thinking model runs out of tokens. The stream
   restorer must hold back a partial `[PERSON k9` at the end of a stream and flag it.
@@ -72,14 +78,19 @@ What this means:
   called a person "the phone number associated with" someone. That is a model error, not a
   masking one.
 
-## Decision after part 2
+## Recommendation after part 2 (operator to decide)
 
-- v1 is **regex + our recognizers + the case-DB name list, without NER**. It is fast
+- Recommended: v1 is **regex + our recognizers + the case-DB name list, without NER**.
+  Trade-off: any name that is not in the case DB and not caught by a pattern goes out
+  unmasked (chat, MCP results, cloud embeddings). It is fast
   (about 1 ms per page), needs no model download and no ONNX, and adds little memory.
 - NER is an optional second pass, off by default. Decide after the observe week in 60-09
   shows how many names the list misses. If it goes on, test the Docker items in row 5 first.
-- Placeholder form: `[TYPE id]`.
+- Placeholder form: `[TYPE id]` (this one follows from the test).
 
 ## Still open
 
-None for 60-01. The Docker check (row 5) moves to 60-09 if NER is turned on.
+- The NER decision (operator).
+- If NER is turned on: the Docker copy step for `libonnxruntime.so.1` (row 5), and an x64 build.
+- The standalone server logged `Embedding/parsing worker failed to start … [object Object]`
+  with a throwaway DB. Not checked against main; likely the empty DB.

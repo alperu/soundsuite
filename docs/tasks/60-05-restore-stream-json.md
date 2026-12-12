@@ -27,7 +27,11 @@ Accept, for IDs in the current map only:
 - the XML form, in case a model echoes rehydra's own (`<PII type="PERSON" id="k9x2"/>`);
 - the bare form (`PERSON k9x2`, `k9x2` next to a type word).
 
-The spike (60-01) saw none of these drifts in 168 replies; keep the matcher as a safety net.
+The spike (60-01) saw none of these drifts in its small test; keep the matcher as a safety net.
+
+Check that `[PERSON k9x2]` does not clash with the app's own bracket syntax: the citation
+parser (`[doc:… p.4]`) and the markdown renderer (`[text]` before `(url)` makes a link).
+Add a test for each.
 
 Anything left that still looks like a tag counts as `unrestored`. It stays visible, and the
 audit log records the count. Do not guess a value.
@@ -40,7 +44,7 @@ quotes, which a model may not escape inside a JSON string.
 - **Decided by the spike (60-01 item 9):** use `[PERSON k9x2]` for every masked call.
   rehydra's `tagFormat` cannot drop the quotes, so rewrite each tag to the bracket form after
   `anonymize()` and back before `rehydrate()`. The XML form broke JSON once (Gemini); the
-  bracket form never did, across 6 models.
+  bracket form did not, across 6 models in one short test.
 - A thinking model can stop mid-placeholder when it runs out of tokens. Hold back a partial
   `[TYPE id` at the end of the stream, drop it, and count it as `unrestored`.
 - Raise `max_tokens` for masked calls to thinking models (900 gave empty or cut replies).
