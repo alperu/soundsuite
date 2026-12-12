@@ -22,10 +22,12 @@ tag (`a < b`); a stream that ends inside a tag.
 
 Accept, for IDs in the current map only:
 
-- the exact tag;
-- spacing and quote changes (`<PII type='PERSON' id='p7' />`, `< PII …>`);
-- a closed form (`<PII …></PII>`);
-- the bare form the model may write (`[[p7]]`, `PERSON:p7`, `PII p7`).
+- the exact tag `[PERSON k9x2]`;
+- case and separator changes (`[Person k9x2]`, `[PERSON:k9x2]`, `[ PERSON k9x2 ]`);
+- the XML form, in case a model echoes rehydra's own (`<PII type="PERSON" id="k9x2"/>`);
+- the bare form (`PERSON k9x2`, `k9x2` next to a type word).
+
+The spike (60-01) saw none of these drifts in 168 replies; keep the matcher as a safety net.
 
 Anything left that still looks like a tag counts as `unrestored`. It stays visible, and the
 audit log records the count. Do not guess a value.
@@ -35,9 +37,13 @@ audit log records the count. Do not guess a value.
 `callLLMJson` and `jsonSchema` calls parse the reply as JSON. The default XML tag has double
 quotes, which a model may not escape inside a JSON string.
 
-- rehydra's `tagFormat` cannot drop the quotes (60-01 findings). Option: rewrite each tag
-  to a quote-free form (`[[PERSON:p7]]`) after masking and back before `rehydrate()`. Use it
-  only if 60-01 item 9 shows models keep it better than the default.
+- **Decided by the spike (60-01 item 9):** use `[PERSON k9x2]` for every masked call.
+  rehydra's `tagFormat` cannot drop the quotes, so rewrite each tag to the bracket form after
+  `anonymize()` and back before `rehydrate()`. The XML form broke JSON once (Gemini); the
+  bracket form never did, across 6 models.
+- A thinking model can stop mid-placeholder when it runs out of tokens. Hold back a partial
+  `[TYPE id` at the end of the stream, drop it, and count it as `unrestored`.
+- Raise `max_tokens` for masked calls to thinking models (900 gave empty or cut replies).
 - Restore **after** `JSON.parse`, by walking every string value (keys too), so a restored
   name with a quote or backslash cannot break the JSON.
 
@@ -46,7 +52,7 @@ quotes, which a model may not escape inside a JSON string.
 Each masked call gets one extra system line, placed after the existing system prompt so the
 prompt-cache prefix does not change:
 
-> Some values are replaced with placeholders like [[PERSON:p7]]. Copy placeholders exactly as
+> Some values are replaced with placeholders like [PERSON k9x2]. Copy placeholders exactly as
 > written. Never guess or invent the real value behind one.
 
 ## 5. Stored output

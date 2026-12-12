@@ -48,7 +48,11 @@ never leaves the machine.
 | Pure ESM package (`"type": "module"`) | verified | its `package.json` |
 | Built-in `CASE_ID` takes ZIP codes and any 11-digit number | verified by test: leave it out of the policy | [60-01-findings](60-01-findings.md) |
 | `tagFormat` cannot remove the double quotes in `type="…" id="…"` | verified | its types; [60-01-findings](60-01-findings.md) |
-| Install pulls `onnxruntime-node` 1.31.1 (optional dep) | verified | [60-01-findings](60-01-findings.md) |
+| Install pulls `onnxruntime-node` 1.31.1 (optional dep), nested; loaded only when NER is on | verified by test | [60-01-findings](60-01-findings.md) |
+| Works in Jest (after `transformIgnorePatterns`) and `next build` standalone (as an external) | verified by test | [60-01-findings](60-01-findings.md) |
+| NER model is not trained on Turkish | verified (model card) | [60-01-findings](60-01-findings.md) |
+| Six cloud models keep `[PERSON k9x2]` placeholders intact; XML form broke JSON once | verified by test ($0.46) | [60-01-findings](60-01-findings.md) |
+| v1 runs without NER: regex + recognizers + case-DB list, ~1 ms per page | decided after spike | [60-01-findings](60-01-findings.md) |
 | Needs `onnxruntime-node ^1.17` (peer, optional) | verified | its `package.json` |
 | We resolve `onnxruntime-node` **1.14.0** today (through `@xenova/transformers`) | verified | `node -e "require('onnxruntime-node/package.json').version"` |
 | Its SQLite store needs `better-sqlite3 ^11`; we ship `^12.9` | verified | both `package.json` files |

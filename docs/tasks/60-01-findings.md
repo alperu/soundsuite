@@ -1,4 +1,6 @@
-# Task 60-01 — Spike findings (part 1: library alone)
+# Task 60-01 — Spike findings
+
+# Part 1: library alone
 
 **Date:** 2026-12-12 · rehydra 0.17.0 · Node 26 · NER **disabled** (regex only) ·
 run in an isolated folder, not in the app. All input text was synthetic.
@@ -23,13 +25,61 @@ run in an isolated folder, not in the app. All input text was synthetic.
 | 10 | Speed, regex only | 15–24 ms for a 4-line text, including the first call. A full-page test is still open. |
 | — | NER model | Types say `standard` is a "full-size multilingual model (~1.1 GB)"; `quantized` is ~280 MB. Turkish coverage is still open (item 7). |
 
+# Part 2: in the app (branch `spike/60-rehydra`, 2026-12-12)
+
+All text synthetic. Branch commit `016c5dc5` holds the config changes below.
+
+| # | Question | Result |
+|---|---|---|
+| 2 | Two ONNX runtimes | npm nests rehydra's `onnxruntime-node` 1.31.1 under `rehydra/node_modules`; the app keeps 1.14.0 at top level. Both loaded in one Node process on macOS. rehydra imports ONNX **lazily**, only when NER is on, so regex-only mode never loads it. |
+| 3 | `next build` | Passes with `rehydra` added to `serverExternalPackages`. Standalone output traces rehydra and its nested ONNX package. A test route ran in the standalone server and masked an email. |
+| 4 | Jest | Fails as-is (`Unexpected token 'export'`, ESM). Passes after adding `rehydra` to `transformIgnorePatterns` in `jest.config.js`. |
+| 5 | Docker image | Not built. Regex-only adds pure JS. If NER is turned on: the runner stage copies `onnxruntime-node` by hand because tracing missed `libonnxruntime.so` before; the nested 1.31.1 copy will need the same check, plus about 45 MB for the Linux library. |
+| 6 | Model cache | `~/Library/Caches/rehydra` (macOS), `$XDG_CACHE_HOME/rehydra` or `~/.cache/rehydra` (Linux). Quantized model: 282 MB, downloaded from Hugging Face (`tjruesch/xlm-roberta-base-ner-hrl-onnx`). First download took about 7 minutes here. For Docker: bake it into the image or mount the folder; set `autoDownload: false`. |
+| 7 | Turkish NER | The model card lists 10 training languages; **Turkish is not one** ([Davlan/xlm-roberta-base-ner-hrl](https://huggingface.co/Davlan/xlm-roberta-base-ner-hrl)). Even so, on 2 synthetic Turkish sentences it found all 4 persons, the company and the place. It also took a role word ("Tanık") into one person span. Too small a test to trust; the case-DB list stays the main source for names. |
+| 9 | Placeholder survival per model | See below. |
+| 10 | Speed and memory | Regex only: **0.7 ms p50, 1.2 ms p95** per 3.3k-character page. NER (quantized): about **400 ms** per 3k characters, warm start 0.7 s, process memory about **1 GB**. |
+
+## Placeholder survival (item 9)
+
+OpenRouter, 2026-12-12, total cost **$0.46**. Six models × two formats × three tasks × two
+runs. The masked passage had 9 placeholders (4 persons, company, SSN, phone, address, cause
+number). Tasks: a 5-sentence summary, JSON output, and a second turn that refers back to the
+first.
+
+Formats: `xml` = rehydra default `<PII type="PERSON" id="k9x2"/>`; `br` = `[PERSON k9x2]`.
+
+| Model | Broken or invented placeholders | JSON valid | Note |
+|---|---|---|---|
+| `anthropic/claude-opus-5.5` | 0 | 4/4 | |
+| `anthropic/claude-sonnet-5.5` | 0 | 4/4 | |
+| `openai/gpt-5.6-luna` | 0 | 4/4 | |
+| `x-ai/grok-4.7` | 0 | 4/4 | |
+| `deepseek/deepseek-v4.1-flash` | 0 | 4/4 at `max_tokens` 6000 | At 900 it returned empty text: thinking used the budget |
+| `google/gemini-3.8-flash` | 0 | `br` 2/2, **`xml` 1/2** | At 900 tokens replies stopped mid-tag. The broken JSON had `"name": "<PII type="PERSON" id="k9x2"/>"` with unescaped quotes |
+
+What this means:
+
+- No model changed, merged or invented a placeholder in 168 replies. The lenient matcher in
+  60-05 is a safety net, not the main path.
+- **Use the bracket form `[PERSON k9x2]` everywhere** (chat, JSON, MCP). The XML form broke
+  JSON once; the bracket form never did. rehydra's `tagFormat` cannot drop the quotes, so we
+  rewrite tags to brackets after `anonymize()` and back before `rehydrate()` (60-05).
+- Replies can stop mid-placeholder when a thinking model runs out of tokens. The stream
+  restorer must hold back a partial `[PERSON k9` at the end of a stream and flag it.
+- Masked calls need a higher `max_tokens` for thinking models; 900 is too low.
+- Models kept the meaning: they named "the petitioner [PERSON k9x2]" correctly. One reply
+  called a person "the phone number associated with" someone. That is a model error, not a
+  masking one.
+
+## Decision after part 2
+
+- v1 is **regex + our recognizers + the case-DB name list, without NER**. It is fast
+  (about 1 ms per page), needs no model download and no ONNX, and adds little memory.
+- NER is an optional second pass, off by default. Decide after the observe week in 60-09
+  shows how many names the list misses. If it goes on, test the Docker items in row 5 first.
+- Placeholder form: `[TYPE id]`.
+
 ## Still open
 
-Items 2 (two ONNX runtimes in one process), 3 (Next build), 4 (Jest), 5 (Docker image),
-6 (model cache path, offline), 7 (Turkish NER quality), 9 (tag survival per model, needs
-OpenRouter spend), 10 with NER on.
-
-## Decision so far
-
-Go for regex-plus-custom recognizers. The case-database list gives names without NER. Decide
-on NER after items 2 and 7.
+None for 60-01. The Docker check (row 5) moves to 60-09 if NER is turned on.
