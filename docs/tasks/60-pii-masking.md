@@ -114,20 +114,20 @@ court names, statutes and case-law citations. Each type gets a policy: **mask**,
 | Organisation (a party) | Acme Widgets LLC | case DB list + NER | mask |
 | US SSN | 078-05-1120 | custom recognizer + range check | mask |
 | TC Kimlik No | 10000000146 | custom recognizer + check digits | mask |
-| Phone, US | (512) 555-0100 | built-in + custom | mask |
+| Phone, US | (555) 555-0100 | built-in + custom | mask |
 | Phone, TR | +90 532 000 00 00 | custom | mask |
-| Address, US | 100 Example St, Austin, TX 78701 | custom + NER `LOCATION` | mask |
+| Address, US | 100 Example St, Springfield, ST 00000 | custom + NER `LOCATION` | mask |
 | Address, TR | Örnek Mah. Deneme Cad. No:1 D:2, Çankaya/Ankara | custom + NER | mask |
 | Email | jroe@example.com | built-in | mask |
 | Cause / case number | 00-0000-XX | case DB (`Case.caseNumber`) + custom | mask |
 | Bar number | 00000000 | case DB (`Person.barNumber`) | mask |
 | Date of birth (a date next to "DOB", "born", "doğum") | 01/01/1980 | custom, context words | mask |
 | Other dates | filed 2026-01-05 | — | **keep** (deadlines need them) |
-| Court name | Third Court of Appeals | allow list | **keep** |
+| Court name | Court of Appeals for the Example District | allow list | **keep** |
 | Judge name | Hon. A. Example | case DB (`Person.tags.judge`) | operator choice (D5) |
 | Case-law citation | Roe v. Example, 000 S.W.3d 000 | allow list (citation pattern) | **keep** |
-| Statute | Tex. Fam. Code § 0.000 | allow list | **keep** |
-| City / county / state alone | Travis County | — | **keep** |
+| Statute | Example Code § 0.000 | allow list | **keep** |
+| City / county / state alone | Example County | — | **keep** |
 | Our own markers | `[doc:abc123 p.4]`, chunk ids, document ids | allow list (protected spans) | **keep — must never be masked** |
 
 The last row matters. The README warns that runs of 7+ digits and `case`/`ref`/`file`

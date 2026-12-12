@@ -17,7 +17,7 @@ file of synthetic examples: true matches, near misses, and text that must not ma
 - Type: `NATIONAL_ID`, subtype `us-ssn`.
 
 Tests must include: a 9-digit invoice number with no context word (no match), a ZIP+4
-(`78701-1234`, no match), a phone number (no match), `078-05-1120` (match).
+(`62701-1234`, no match), a phone number (no match), `078-05-1120` (match).
 
 ## 2. TC Kimlik No — `tc-kimlik.ts`
 
@@ -38,7 +38,7 @@ Tests: `10000000146` (valid), `12345678901` (fails check), an 11-digit number st
 First run the built-in `phoneRecognizer` on the test set and record what it misses. Add only
 what is missing.
 
-- US: `(512) 555-0100`, `512-555-0100`, `512.555.0100`, `+1 512 555 0100`, with `ext. 12`.
+- US: `(555) 555-0100`, `555-555-0100`, `555.555.0100`, `+1 555 555 0100`, with `ext. 12`.
   Area and exchange do not start with 0 or 1.
 - TR: `+90 5xx xxx xx xx`, `0 5xx xxx xx xx`, `05xxxxxxxxx`, landlines `+90 312 xxx xx xx`,
   `(0312) xxx xx xx`.
@@ -86,7 +86,7 @@ Spans that must never be masked, found first and masked out of the detector's vi
 - our citation markers and document/chunk IDs (read the exact formats from
   `src/lib/search/deep-search.ts` and the MCP evidence formatter);
 - case-law citations (`<Name> v. <Name>, <vol> <reporter> <page>`), statute cites
-  (`§`, `Tex. … Code`), court names on the allow list;
+  (`§`, `<State> … Code`), court names on the allow list;
 - `privacy.allowList` entries.
 
 ## Done when
