@@ -1,6 +1,17 @@
 # Task 60 — Mask private data before it goes to a cloud AI, restore it on the way back
 
-**Date:** 2026-12-12 · **Status:** planned (docs only, no code yet)
+**Date:** 2026-12-12 · **Status:** paused by the operator on 2026-12-12. Docs and tasks only;
+no code on main.
+
+## Resume here
+
+- Done: plan, tasks 60-01 to 60-11, spike 60-01 ([findings](60-01-findings.md)).
+- Decided: D1–D6 (table below), placeholder form `[TYPE id]`.
+- Open decision: NER in v1 or not (recommended: not; see findings, "Recommendation").
+- Spike code: branch `spike/60-rehydra` (rehydra dep, Jest and Next config, lockfile fix
+  for the `tokenizers` entries). A worktree for it may still exist at
+  `../court-lens-mcp-spike60`; remove with `git worktree remove ../court-lens-mcp-spike60`.
+- Next task to start: 60-02 (masking core), then 60-03.
 
 No case names, cause numbers, party names or file names appear in this document. Every
 example value is synthetic.
