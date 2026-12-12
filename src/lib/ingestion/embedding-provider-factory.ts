@@ -29,6 +29,7 @@
 
 import { createLogger } from '@/lib/logger';
 import type { EmbeddingProvider } from './embedding-provider';
+import { DEFAULT_OPENROUTER_EMBEDDING_MODEL } from './embedding-stamp';
 
 const logger = createLogger('EmbeddingProviderFactory');
 
@@ -48,7 +49,7 @@ export interface EmbeddingProviderConfig {
   openRouterEmbeddingModel?: string | null;
 }
 
-export const DEFAULT_OPENROUTER_EMBEDDING_MODEL = 'qwen/qwen3-embedding-4b';
+export { DEFAULT_OPENROUTER_EMBEDDING_MODEL };
 
 /**
  * Build the embedding provider the operator's config asks for.

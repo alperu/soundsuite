@@ -41,13 +41,10 @@ export default function Toolbar({ caseName, totalDocuments, documents }: Toolbar
         const model = config.embeddingModel || '';
         const label = PROVIDER_MODELS[provider]?.[model] || model;
         setModelLabel(`${provider}: ${label}`);
-        const stampedName =
-          provider === 'ollama'
-            ? `ollama/${config.ollamaModel || model}`
-            : provider === 'transformers'
-            ? model
-            : `${provider}/${model}`;
-        setCurrentModel(stampedName);
+        // The server computes the stamp the pipeline writes (routing policy
+        // included). Rebuilding it here missed 'cloud-only' and flagged every
+        // freshly indexed document as stale.
+        setCurrentModel(config.embeddingStamp ?? null);
       })
       .catch(() => setModelLabel(null));
 

@@ -18,6 +18,7 @@ import {
 import { prisma } from '@/lib/db/prisma';
 import { invalidateRerankCache } from '@/lib/search/reranker';
 import { logger } from '@/lib/logger';
+import { expectedEmbeddingStamp } from '@/lib/ingestion/embedding-stamp';
 import { requireApiAccess } from '@/lib/api/route-guard';
 
 /**
@@ -79,7 +80,10 @@ export async function GET(request: NextRequest) {
     }
 
     const config = await getConfig();
-    return NextResponse.json(toPublicConfig(config));
+    // `embeddingStamp` is what the pipeline writes to Document.embeddingModel
+    // under this config (routing policy included). The stale-model banner
+    // compares against it instead of rebuilding the name on the client.
+    return NextResponse.json({ ...toPublicConfig(config), embeddingStamp: expectedEmbeddingStamp(config) });
   } catch (error: any) {
     return NextResponse.json(
       { error: error.message || 'Failed to get configuration' },
@@ -221,14 +225,11 @@ export async function POST(request: NextRequest) {
     });
 
     // If the model or provider changed, re-queue all INDEXED documents that used the old model.
-    // Build the stamped model name matching what the pipeline writes to Document.embeddingModel:
-    // Ollama stamps "ollama/{model}", others stamp the raw model name.
+    // The stamp comes from the saved config, routing policy included: with
+    // 'cloud-only' the pipeline stamps `openrouter/...`, not `ollama/...`.
     let requeuedCount = 0;
     if (modelChanged || providerChanged || ollamaModelChanged) {
-      const stampedModel =
-        body.embeddingProvider === 'ollama'
-          ? `ollama/${body.ollamaModel || body.embeddingModel}`
-          : body.embeddingModel;
+      const stampedModel = expectedEmbeddingStamp(await getConfig());
       const result = await prisma.document.updateMany({
         where: {
           status: 'INDEXED',
