@@ -1,7 +1,7 @@
 # Task 60-06 — Embeddings, rerank, page images, MCP results
 
 **Parent:** [60-pii-masking.md](60-pii-masking.md) · **Status:** planned · **Size:** M ·
-**Needs:** operator answers D2 and D4 (D1, D3 decided), 60-03, 60-04
+**Needs:** 60-03, 60-04 (D1–D3 decided)
 
 These paths send case text to a cloud host but cannot use "mask, then restore the reply".
 Each follows the decision table in the parent doc. Defaults are listed here; change them if
@@ -93,7 +93,7 @@ numbers in this file.
 
 ## D2 — Rerank (`rerankDocuments` in `openrouter/client.ts`)
 
-Default: mask the query and every passage with the request's scope before the call. Only
+**Decided by the operator (2026-12-12).** mask the query and every passage with the request's scope before the call. Only
 scores come back, so there is nothing to restore. The same value gets the same placeholder in
 query and passage, so the match survives.
 
@@ -116,14 +116,8 @@ rehydra does not scrub images.
 
 ## D4 — MCP tool results
 
-Results go to the user's own MCP client (for example Claude Desktop), and its model is a
-cloud model. The client has no map.
-
-Default for v1: do not mask MCP results. Document this in `public/docs/install-mcp.md`.
-
-Later (separate task): an opt-in per-session `maskResults: true`. The client then gets
-placeholders, and a `privacy_restore` tool restores a final text on the server, for the
-human. The local `mcp-proxy` on :9191 could also restore before display.
+**Decided by the operator (2026-12-12):** mask in v1. Moved to its own task:
+[60-10](60-10-mcp-result-masking.md).
 
 ## Tests
 

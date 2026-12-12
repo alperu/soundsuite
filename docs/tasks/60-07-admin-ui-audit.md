@@ -9,7 +9,8 @@ Add a `privacy` tab to `src/components/admin-dashboard.tsx` (`TabKey`) with a ne
 `src/components/admin-privacy.tsx`.
 
 1. **Mode:** Off / Observe / Enforce, with one line each on what happens. Enforce shows what
-   it blocks (cloud embeddings, cloud page images) per the D1–D4 decisions.
+   it changes: cloud embeddings use stand-ins (D1), rerank is masked (D2), MCP results are
+   masked (D4, own switch `privacy.mcpMask`, see 60-10).
 2. **Types:** a table of the types from the parent doc, each with Mask / Keep. Judges have
    their own switch.
 3. **Allow list:** strings and patterns that are never masked (court names, firm name of the

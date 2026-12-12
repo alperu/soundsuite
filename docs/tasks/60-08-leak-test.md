@@ -26,9 +26,10 @@ canned reply that echoes the placeholders it received (so the round trip can be 
 
 1. Deep search over the case (streamed).
 2. Draft chat turn, and `describe-page` on a document whose file name holds a sentinel name.
-3. MCP `routed` tool that uses `callLLMJson` (for example `extract_entities`).
+3. MCP `routed` tool that uses `callLLMJson` (for example `extract_entities`): both its
+   cloud call **and** the bytes the stdio bridge receives hold no sentinel (60-10).
 4. RLM run with the sandbox set to cloud-only (mocked endpoint).
-5. Rerank (if D2 = mask).
+5. Rerank (D2: masked).
 6. Indexing one document (cloud embeddings) and one search query that names a sentinel
    person: both embedding bodies hold stand-ins, and the query's stand-in equals the chunk's.
 
