@@ -96,14 +96,14 @@ endpoint (`src/lib/ai/ai-provider.ts`, `ep.source === 'cloud'`).
 | 2 | Chat, one-shot | `completeAI` (MCP `callLLM`/`callLLMJson`, summarizer, tag-fill, draft transform) | prompts with chunk text | yes | mask + restore, JSON aware |
 | 3 | Chat via fleet cloud fallback | `completeAI` → `openrouter/client.ts` `chat()` | same | yes | same wrapper, at `chat()` |
 | 4 | RLM rounds | `src/lib/ai/stream-rlm.ts` raw `fetch` to `${endpoint}/v1/chat/completions` (OpenRouter sandbox when `rlm` is cloud-only) | case text and code | yes | mask + restore per round, same session |
-| 5 | Embeddings | `openrouter-embedding-provider.ts`, `openai-embedding-provider.ts` | every chunk at index time, every query | **no** | decision D1 |
+| 5 | Embeddings | `openrouter-embedding-provider.ts`, `openai-embedding-provider.ts` | every chunk at index time, every query | not needed (a vector comes back) | **decided (D1):** mask with plain-text stand-ins, profile-wide, query masked the same way |
 | 6 | Rerank | `rerankDocuments` in `openrouter/client.ts` via `search/reranker.ts` | query + passages | not needed (returns scores) | mask both sides the same way (decision D2) |
 | 7 | Page images | `src/app/api/draft/describe-page` | page image | **no** | decision D3 |
 | 8 | MCP tool results | `src/lib/mcp` → the user's MCP client | evidence text | no map on the client | decision D4 |
 | — | Ollama on a sidecar / localhost | `streamWithOllama`, `completeWithOllama` | — | — | not masked: it stays inside our network |
 
 The live server runs embeddings **cloud-only** today, so path 5 already sends raw chunk text
-to OpenRouter. This task makes that visible; D1 decides what to do.
+to OpenRouter. D1 (decided 2026-12-12): keep cloud embeddings, and send masked text.
 
 ## Types and policy
 
@@ -249,7 +249,7 @@ Each has a recommended default. Answer before 60-06 starts.
 
 | # | Question | Recommended default |
 |---|---|---|
-| D1 | Cloud embeddings send raw chunks. Mask chunk text before embedding (needs a full re-index; names lose meaning in vectors), or move embeddings back to local when masking is on? | When `enforce` is on, refuse cloud embeddings and use local Ollama. Show this on `/admin/embedding`. |
+| D1 | Cloud embeddings send raw chunks. | **Decided by the operator, 2026-12-12:** keep cloud embeddings. Mask chunks and queries with plain-text stand-ins (no tags), with one profile-wide mapping, then re-index. See [60-06 §D1](60-06-non-chat-paths.md). |
 | D2 | Rerank sends query and passages. | Mask both with the same scope. Scores only come back. |
 | D3 | Page images to a vision model. | Refuse in `enforce` mode, with a clear message. |
 | D4 | MCP tool results go to the user's cloud client. | Not masked in v1 (the client cannot restore). Add an opt-in `maskResults` later with a `privacy_restore` tool. |
@@ -273,7 +273,7 @@ Each has a recommended default. Answer before 60-06 starts.
 ## Acceptance (the whole task)
 
 1. **Leak test passes.** With `enforce` on, a deep search, a draft chat, an MCP `routed`
-   analysis tool, an RLM run, a rerank and (per D1) an embedding call over a synthetic case
+   analysis tool, an RLM run, a rerank, indexing (embeddings) and a search query over a synthetic case
    send **zero** bodies to any cloud host that contain a sentinel name, SSN, TC Kimlik No,
    phone, address, email or cause number from that case.
 2. **Round trip passes.** The answers the user sees contain the real values and no

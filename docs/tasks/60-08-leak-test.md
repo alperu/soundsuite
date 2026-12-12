@@ -29,7 +29,8 @@ canned reply that echoes the placeholders it received (so the round trip can be 
 3. MCP `routed` tool that uses `callLLMJson` (for example `extract_entities`).
 4. RLM run with the sandbox set to cloud-only (mocked endpoint).
 5. Rerank (if D2 = mask).
-6. Embedding call (if D1 = mask; if D1 = block, assert it is refused).
+6. Indexing one document (cloud embeddings) and one search query that names a sentinel
+   person: both embedding bodies hold stand-ins, and the query's stand-in equals the chunk's.
 
 ## Assertions
 

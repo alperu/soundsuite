@@ -15,8 +15,9 @@
    names), and the ones at zero that should not be.
 4. **Tune.** Add allow-list entries, adjust thresholds, fix recognizers. Each fix gets a
    synthetic test.
-5. **Decide D1–D4** if not done, and switch embeddings to local if D1 says so. That needs a
-   re-index; plan it for a quiet time.
+5. **Decide D2–D4** if not done. D1 is decided: cloud embeddings with stand-ins. Turning
+   `enforce` on changes the embedding stamp (`+mask1`), so the banner asks for a full
+   re-index; plan it for a quiet time and watch OpenRouter spend.
 6. **Enforce.** Switch to `enforce`. Watch `unrestored` and "blocked" counts for 3 days.
 7. **Document.** Update `AGENTS.md` (architecture: privacy layer), `public/docs/install-mcp.md`
    (D4), and the parent doc status.
