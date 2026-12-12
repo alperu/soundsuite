@@ -254,8 +254,8 @@ Each has a recommended default. Answer before 60-06 starts.
 | D2 | Rerank sends query and passages. | **Decided by the operator, 2026-12-12:** mask both with the same scope. Scores only come back. |
 | D3 | Page images to a vision model. | **Decided by the operator, 2026-12-12:** OCR runs locally, so no image leaves the machine. Code check: `ocr` is a GPU-only fleet role with no cloud branch; `describe-page` sends text, not the image, and goes through `streamAI` (path 1). |
 | D4 | MCP tool results go to the user's cloud client. | **Decided by the operator, 2026-12-12:** mask in v1. Profile-wide placeholders, tool arguments unmasked on the server, local Reveal page, admin-only switch. See [60-10](60-10-mcp-result-masking.md). |
-| D5 | Judge names. | Keep (public officers). Operator can switch to mask. |
-| D6 | Store the map (B) or recompute (A). | MCP needs B (60-10: regex-found values cannot be recomputed). For chat: A, unless the spike shows models bring back tags from earlier turns. |
+| D5 | Judge names. | **Decided by the operator, 2026-12-12:** keep (public officers). Operator can switch to mask. |
+| D6 | Store the map (B) or recompute (A). | **Decided by the operator, 2026-12-12:** chat recomputes per request (A); MCP stores (B, 60-10), because regex-found values cannot be recomputed. Revisit chat if the spike shows models bring back tags from earlier turns. |
 
 ## Tasks
 
@@ -270,6 +270,7 @@ Each has a recommended default. Answer before 60-06 starts.
 | [60-07](60-07-admin-ui-audit.md) | `/admin/privacy`: mode, types, allow list, preview, counts | 60-02 |
 | [60-08](60-08-leak-test.md) | Leak test: capture every outbound body, sentinel names, round trip | 60-04, 60-05 |
 | [60-10](60-10-mcp-result-masking.md) | MCP results masked, tool args unmasked, `PrivacyToken` store, Reveal page | 60-02, 60-03 |
+| [60-11](60-11-claude-code-plugin.md) | Claude Code plugin: prompt guard, result check, file guard, local reveal | 60-10 |
 | [60-09](60-09-rollout.md) | Observe on the server, tune, then enforce; docs; deploy | all |
 
 ## Acceptance (the whole task)
