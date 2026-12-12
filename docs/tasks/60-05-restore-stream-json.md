@@ -35,8 +35,9 @@ audit log records the count. Do not guess a value.
 `callLLMJson` and `jsonSchema` calls parse the reply as JSON. The default XML tag has double
 quotes, which a model may not escape inside a JSON string.
 
-- Use the quote-free format for all masked calls if the spike (60-01, item 9) shows models
-  keep it as well as the default. Recommended: `[[PERSON:p7]]`.
+- rehydra's `tagFormat` cannot drop the quotes (60-01 findings). Option: rewrite each tag
+  to a quote-free form (`[[PERSON:p7]]`) after masking and back before `rehydrate()`. Use it
+  only if 60-01 item 9 shows models keep it better than the default.
 - Restore **after** `JSON.parse`, by walking every string value (keys too), so a restored
   name with a quote or backslash cannot break the JSON.
 

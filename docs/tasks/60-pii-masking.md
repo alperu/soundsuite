@@ -46,16 +46,19 @@ never leaves the machine.
 | Claim | State | Source / how to check |
 |---|---|---|
 | Pure ESM package (`"type": "module"`) | verified | its `package.json` |
+| Built-in `CASE_ID` takes ZIP codes and any 11-digit number | verified by test: leave it out of the policy | [60-01-findings](60-01-findings.md) |
+| `tagFormat` cannot remove the double quotes in `type="…" id="…"` | verified | its types; [60-01-findings](60-01-findings.md) |
+| Install pulls `onnxruntime-node` 1.31.1 (optional dep) | verified | [60-01-findings](60-01-findings.md) |
 | Needs `onnxruntime-node ^1.17` (peer, optional) | verified | its `package.json` |
 | We resolve `onnxruntime-node` **1.14.0** today (through `@xenova/transformers`) | verified | `node -e "require('onnxruntime-node/package.json').version"` |
 | Its SQLite store needs `better-sqlite3 ^11`; we ship `^12.9` | verified | both `package.json` files |
 | Custom regex recognizers: `createCustomIdRecognizer`, `RegexRecognizer` subclass, registry | verified | docs: Custom Recognizers |
 | Built-in regex covers email, phone, IBAN, BIC, card, IP, URL; addresses are UK and French only | verified | README, Custom Recognizers |
 | `rehydrate(text, piiMap)` needs the tag to come back unchanged | verified | docs: Rehydration |
-| Stable caller-chosen IDs through `existingPiiMap` (`[0-9a-z]+`) | verified | README "Stable external tag IDs" |
+| Stable caller-chosen IDs through `existingPiiMap` (`[0-9a-z]+`), map key `TYPE_id` | verified by test | [60-01-findings](60-01-findings.md) |
 | Streaming API (`createAnonymizerStream`, `SentenceBuffer`) masks an **input** stream | verified | docs: API Reference › Streaming |
 | It restores a tag split across output tokens of our own stream | **not verified** — the streaming API does not claim it; plan our own buffer (60-05) | spike 60-01 |
-| A custom recognizer may emit `PERSON` / `ORG` (docs list only ID-like types for custom patterns) | **not verified** | spike 60-01 |
+| A custom recognizer may emit `PERSON` / `ORG` | verified, when the policy enables the type | [60-01-findings](60-01-findings.md) |
 | NER model covers Turkish text | **not verified** | spike 60-01 (model card) |
 | Where the ~280 MB model downloads from and caches; works offline in the Linux image | **not verified** (`autoDownload: false` exists) | spike 60-01 |
 | Loads under Jest, `next build` and the Docker image next to our ONNX runtime | **not verified** | spike 60-01 |
@@ -220,9 +223,10 @@ Logs and the audit table carry type names and counts, never values (CLAUDE.md pr
 - **Model drift:** the model may change a tag (`<PII type="PERSON" id="p7">`, extra spaces,
   `PII p7`). A lenient matcher accepts the known variants for IDs in the current map. A tag it
   cannot restore stays visible and is counted, so we can measure it.
-- **JSON mode:** the XML tag has double quotes, which breaks JSON strings. Either pick a
-  quote-free `tagFormat` (for example `[[PERSON:p7]]`) for every call, or restore after
-  `JSON.parse` by walking string fields. The spike measures which one models keep best.
+- **JSON mode:** the tag has double quotes, which can break JSON strings, and `tagFormat`
+  cannot remove them (spike). Restore after `JSON.parse` by walking string fields, or
+  rewrite tags to a quote-free form ourselves before sending. The spike measures which one
+  models keep best.
 - **System prompt:** every masked call gets one line: "Text contains placeholders like
   [[PERSON:p7]]. Copy them exactly. Never guess the real value."
 
