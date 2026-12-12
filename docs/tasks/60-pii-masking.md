@@ -77,7 +77,8 @@ case: names, ID numbers, phones, addresses, emails, cause numbers.
 
 - Facts that are not identifiers. Dates, amounts, events and the story of the case still go
   out. A determined reader can sometimes re-identify a case from its facts.
-- Images. Page images sent to a vision model are not scrubbed (rehydra says so too).
+- Images. rehydra does not scrub images. Today no image goes to a cloud model: OCR is local
+  (D3). If a cloud vision path is ever added, it must be blocked in `enforce` mode.
 - Vectors. Text sent to a cloud embedding model cannot be restored, only masked (see 60-06).
 - The MCP client. Tool results go to the user's own AI client (for example Claude Desktop),
   which has no map (see 60-06).
@@ -98,7 +99,7 @@ endpoint (`src/lib/ai/ai-provider.ts`, `ep.source === 'cloud'`).
 | 4 | RLM rounds | `src/lib/ai/stream-rlm.ts` raw `fetch` to `${endpoint}/v1/chat/completions` (OpenRouter sandbox when `rlm` is cloud-only) | case text and code | yes | mask + restore per round, same session |
 | 5 | Embeddings | `openrouter-embedding-provider.ts`, `openai-embedding-provider.ts` | every chunk at index time, every query | not needed (a vector comes back) | **decided (D1):** mask with plain-text stand-ins, profile-wide, query masked the same way |
 | 6 | Rerank | `rerankDocuments` in `openrouter/client.ts` via `search/reranker.ts` | query + passages | not needed (returns scores) | mask both sides the same way (decision D2) |
-| 7 | Page images | `src/app/api/draft/describe-page` | page image | **no** | decision D3 |
+| 7 | OCR and page description | OCR: `ollama-ocr-engine.ts` via the fleet router (`ocr` is GPU-only, no cloud branch). `src/app/api/draft/describe-page` sends the page **text and file name** (not the image) through `streamAI` | OCR: nothing. describe-page: page text, file name | yes | **decided (D3):** OCR stays local, nothing to do. describe-page is covered by path 1; the file name is masked with the message |
 | 8 | MCP tool results | `src/lib/mcp` → the user's MCP client | evidence text | no map on the client | decision D4 |
 | — | Ollama on a sidecar / localhost | `streamWithOllama`, `completeWithOllama` | — | — | not masked: it stays inside our network |
 
@@ -251,7 +252,7 @@ Each has a recommended default. Answer before 60-06 starts.
 |---|---|---|
 | D1 | Cloud embeddings send raw chunks. | **Decided by the operator, 2026-12-12:** keep cloud embeddings. Mask chunks and queries with plain-text stand-ins (no tags), with one profile-wide mapping, then re-index. See [60-06 §D1](60-06-non-chat-paths.md). |
 | D2 | Rerank sends query and passages. | Mask both with the same scope. Scores only come back. |
-| D3 | Page images to a vision model. | Refuse in `enforce` mode, with a clear message. |
+| D3 | Page images to a vision model. | **Decided by the operator, 2026-12-12:** OCR runs locally, so no image leaves the machine. Code check: `ocr` is a GPU-only fleet role with no cloud branch; `describe-page` sends text, not the image, and goes through `streamAI` (path 1). |
 | D4 | MCP tool results go to the user's cloud client. | Not masked in v1 (the client cannot restore). Add an opt-in `maskResults` later with a `privacy_restore` tool. |
 | D5 | Judge names. | Keep (public officers). Operator can switch to mask. |
 | D6 | Store the map (B) or recompute (A). | A, unless the spike shows models bring back tags from earlier turns. |

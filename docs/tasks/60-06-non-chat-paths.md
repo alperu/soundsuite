@@ -1,7 +1,7 @@
 # Task 60-06 — Embeddings, rerank, page images, MCP results
 
 **Parent:** [60-pii-masking.md](60-pii-masking.md) · **Status:** planned · **Size:** M ·
-**Needs:** operator answers D2–D4 (D1 decided), 60-03, 60-04
+**Needs:** operator answers D2 and D4 (D1, D3 decided), 60-03, 60-04
 
 These paths send case text to a cloud host but cannot use "mask, then restore the reply".
 Each follows the decision table in the parent doc. Defaults are listed here; change them if
@@ -97,10 +97,22 @@ Default: mask the query and every passage with the request's scope before the ca
 scores come back, so there is nothing to restore. The same value gets the same placeholder in
 query and passage, so the match survives.
 
-## D3 — Page images (`src/app/api/draft/describe-page`)
+## D3 — OCR and page images
 
-Default: refuse in `enforce` mode with "Page images cannot be masked; use a local vision
-model." Allow it when the vision model is local (Ollama).
+**Decided by the operator (2026-12-12):** OCR is local, so it is not a problem.
+
+Code check (2026-12-12):
+
+- OCR runs through `src/lib/ingestion/ollama-ocr-engine.ts` and the fleet router. `ocr` is a
+  GPU-only role (`GPU_ONLY_ROLES` in `src/lib/gpu/fleet-router.ts`); when no GPU is ready it
+  pauses with `OcrNotReadyError`. It has no cloud branch.
+- `src/app/api/draft/describe-page` does **not** send the page image. It sends the page text
+  (from `PageCache` or LanceDB) and the document's **file name** to the chat model the user
+  picks, through `streamAI`. 60-04 masks that like any chat call. The file name is part of the
+  message, so names in it are masked too; add a test for that.
+
+Guard for later: if a cloud vision path is ever added, `enforce` mode must refuse it, because
+rehydra does not scrub images.
 
 ## D4 — MCP tool results
 
@@ -120,7 +132,8 @@ human. The local `mcp-proxy` on :9191 could also restore before display.
 - Same value in a chunk and in a query → same stand-in.
 - A stand-in never equals a name in the known-entity list.
 - Rerank body holds placeholders; the order of the returned scores is used as before.
-- `describe-page` with a cloud vision model in `enforce` → 4xx with the message.
+- `describe-page` with a cloud chat model in `enforce`: the recorded body holds placeholders
+  for names in the page text **and** in the file name.
 
 ## Done when
 

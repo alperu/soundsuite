@@ -25,7 +25,7 @@ canned reply that echoes the placeholders it received (so the round trip can be 
 ## Flows to run, with `privacy.mode = enforce`
 
 1. Deep search over the case (streamed).
-2. Draft chat turn.
+2. Draft chat turn, and `describe-page` on a document whose file name holds a sentinel name.
 3. MCP `routed` tool that uses `callLLMJson` (for example `extract_entities`).
 4. RLM run with the sandbox set to cloud-only (mocked endpoint).
 5. Rerank (if D2 = mask).
