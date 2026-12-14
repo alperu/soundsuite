@@ -1,6 +1,6 @@
 # Task 61 — One PDF engine that cannot fail silently
 
-**Date:** 2026-12-14 · **Status:** 61-01 done (smoke test in the image build, Jest import guard); 61-02 spike done — pass, see [findings](61-02-findings.md); 61-03, 61-04 proposed.
+**Date:** 2026-12-14 · **Status:** 61-01 done (smoke test in the image build, Jest import guard); 61-02 spike done — `pdfium` replaces `pdfdown` but not `pdfjs`, see [findings](61-02-findings.md); 61-03, 61-04 proposed.
 
 No case names, cause numbers, file names or document IDs appear in this document.
 
@@ -82,3 +82,13 @@ dashboard shows, so a fallback that fires on every page is visible.
 2. After indexing, compare chunk count with the previous index (or with pages that have
    text) and flag a large drop, not only zero.
 3. Back up the vector table before a full rebuild and keep it until the rebuild is verified.
+
+### 61-05 — Open: `pdfjs` fails in the app on one document but not standalone
+
+On the fixed build, one 179-page document failed in the layout-aware RR path with
+"Invalid page request." and in the regular `pdfjs` fallback (logged as `Error: [object Object]`,
+because pdfjs errors from the fake worker are not `Error` instances). The same file, read with
+the app's exact `getDocument` options inside the same container, gives text on all 179 pages,
+alone and three at a time. It ran right after a container start with four other documents.
+Next: log `err.message` / `err.name` for non-`Error` throws, then catch it again.
+

@@ -22,12 +22,18 @@ extraction; "render" is one page at scale 2 to a bitmap.
 | D: 1,521-page document | pdfdown | 1,085 / 1,521 | 1,723,584 | 25.5 s | — | 521 MB |
 | | pdfjs | 1,123 / 1,521 | 1,618,606 | 11.1 s | — | 484 MB |
 | | **pdfium** | 1,123 / 1,521 | 1,701,493 | 4.6 s | 56 ms | 686 MB |
+| E: 179-page document | pdfdown | **0** / 179 | 14 | 0.03 s | — | 63 MB |
+| | pdfjs | 179 / 179 | 179,820 | 1.4 s | — | 132 MB |
+| | **pdfium** | **1** / 179 | 952 | 0.43 s | 29 ms | 157 MB |
 
 ## Reading
 
 - `pdfdown` read **nothing** from three of the four documents, and was the slowest on the
   large one. These are the documents that indexed with no vectors on 2026-12-14.
-- `pdfium` found text on every page `pdfjs` did, on all four documents, 2.2–2.6× faster than
+- **Document E breaks the pass rule:** `pdfium` found text on 1 page of 179 where `pdfjs`
+  found all 179. Not yet known why (likely fonts without a usable Unicode map, which
+  `pdfjs` recovers from glyph names). So `pdfium` cannot replace `pdfjs` outright.
+- On documents A–D, `pdfium` found text on every page `pdfjs` did, 2.2–2.6× faster than
   `pdfjs`, and it also renders pages (29–56 ms per page), so one engine covers text and OCR
   input. No worker file, no `Promise.try`, no DOM stand-ins, no native build.
 - Character counts are not exactly comparable: `pdfium` adds generated spaces and line
@@ -43,7 +49,14 @@ extraction; "render" is one page at scale 2 to a bitmap.
 3. Concurrency: five parsing workers in one process (WebAssembly is single-threaded per
    instance; measure one instance per worker vs a shared one).
 
+4. Why `pdfium` misses the text of document E, and whether other documents share it — run
+   all three engines over every indexed document and count pages where they disagree.
+
 ## Verdict
 
-Pass on the 61-02 criteria for text and rendering. Proceed to 61-03 after the three checks
-above.
+**Fail as a full replacement; pass as a replacement for `pdfdown`.** `pdfium` beat `pdfdown`
+on every document and renders pages, but missed nearly all text on one document that `pdfjs`
+reads in full. Revised plan for 61-03: `pdfium` as the fast first pass and the renderer
+(replacing `pdfdown`), `pdfjs` legacy kept as the per-page text fallback whenever `pdfium`
+returns little or no text, Poppler kept as the render fallback. Every fallback counted and
+shown (see 61-03).
