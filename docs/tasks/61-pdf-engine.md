@@ -1,0 +1,84 @@
+# Task 61 — One PDF engine that cannot fail silently
+
+**Date:** 2026-12-14 · **Status:** 61-01 in progress; 61-02 spike in progress; 61-03, 61-04 proposed.
+
+No case names, cause numbers, file names or document IDs appear in this document.
+
+## What happened (2026-12-14)
+
+A full re-index on the Docker server (basws42) brought out four faults that had been
+there, unseen, since the image was first built. Each one failed with no error the
+operator could see, and the pipeline fell through to the next step:
+
+| Fault | Effect | Fix |
+|---|---|---|
+| `pdfdown` sizes its Rust `rayon` pool to every CPU it can see; the container had no CPU limit on a 112-CPU host | One re-index filled every core; the host stopped answering and crashed twice | `RAYON_NUM_THREADS` default (`src/lib/runtime/native-threads.ts`), container CPU and memory caps, Docker-wide cap (`processors=48` in `.wslconfig`) — commits `d7d6cb45`, `09b6b902` |
+| The image had no `pdftoppm` | Page rendering for OCR fell back to `pdfjs` | `poppler-utils` in the runtime stage — `6380bd70` |
+| Output file tracing dropped `pdfjs-dist/build/pdf.worker.mjs` | Every `pdfjs` call failed: "Setting up fake worker failed" | Copy the whole `pdfjs-dist` package — `6380bd70` |
+| Four server modules loaded the main `pdfjs` build, which calls `Promise.try` (Node 24+); the image runs Node 22. Local runs use a newer Node, so it worked there | Text that only `pdfjs` can read came out empty | Load `pdfjs-dist/legacy/build/pdf.mjs` — `f41ed10c` |
+
+Why nobody saw it earlier: re-indexing restores text from `PageCache` when it exists, so the
+server reused text extracted on a machine where `pdfjs` worked. `clear-index` deletes
+`PageCache`; the first full re-index with it forced a fresh read inside the image.
+
+What the operator saw: documents in ERROR ("Indexing produced no vectors"), and — worse —
+documents marked INDEXED with 1 chunk where the previous index had hundreds. The
+no-vectors check catches only zero.
+
+Also found: docker compose v2.2.3 on basws42 ignores a service-level `cpus:`; use
+`cpu_period` / `cpu_quota`.
+
+## Tasks
+
+### 61-01 — Build-time PDF smoke test (in progress)
+
+The image build passed while text reading was broken. Add a check that runs **inside the
+built runtime image** and fails the build when:
+
+1. `pdfjs` (the same import the server uses) cannot read text from a synthetic PDF;
+2. `pdftoppm` cannot render page 1 of it;
+3. `pdfdown` cannot read it.
+
+The fixture is generated (no real document): a one-page PDF with a known sentence.
+Success: break any one of the three (for example, delete `pdf.worker.mjs`) and the build fails.
+
+### 61-02 — Spike: `@hyzyla/pdfium` as the server PDF engine (in progress)
+
+Candidate: [`@hyzyla/pdfium`](https://github.com/hyzyla/pdfium) — PDFium compiled to
+WebAssembly. MIT wrapper, permissive engine, Node 22+, no native build, no worker, no DOM
+stand-ins. Gives page text, per-character boxes and font size (the RR line-number layout
+needs this), page bitmaps (encode with `sharp`) and embedded images.
+
+Rejected:
+
+- `mupdf` (MuPDF.js) — AGPL-3.0; conflicts with the Polyform Noncommercial license unless a
+  commercial license is bought.
+- `unpdf` — `pdfjs` underneath; v2+ needs Node 24, rendering needs a canvas package. Same
+  class of fault.
+
+Keep Poppler (`pdftoppm`, a separate process) as the fallback renderer.
+
+Compare, inside the container, `pdfium` vs `pdfjs` (legacy) vs `pdfdown` on a small set of
+hard real files: a reporter's record that `pdfdown` reads as empty, a scanned volume, and the
+largest document (1,500+ pages). Measure per file: pages with text, characters, time, peak
+memory, render time for one page. Real output stays in the scratchpad; only aggregate numbers
+go in [61-02-findings.md](61-02-findings.md).
+
+Pass: `pdfium` reads at least as many pages with text as `pdfjs` on every file, renders
+pages, and stays inside the container memory cap on the largest file. Risk to measure:
+WebAssembly is single-threaded with a 4 GB memory ceiling.
+
+### 61-03 — Migrate to one engine (proposed, after 61-02)
+
+If 61-02 passes: one `PdfEngine` interface (text, chars with boxes, render, images,
+metadata) with `pdfium` as the main implementation and Poppler as the render fallback.
+Remove server-side `pdfjs` and `pdfdown`. Each fallback logs at WARN with a counter that the
+dashboard shows, so a fallback that fires on every page is visible.
+
+### 61-04 — Re-index safety (proposed)
+
+1. Re-embedding for a model change should reuse `PageCache` text, not delete it; keep
+   `clear-index` for a real re-parse.
+2. After indexing, compare chunk count with the previous index (or with pages that have
+   text) and flag a large drop, not only zero.
+3. Back up the vector table before a full rebuild and keep it until the rebuild is verified.

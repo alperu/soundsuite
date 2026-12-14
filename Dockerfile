@@ -157,6 +157,11 @@ COPY --from=builder /app/prisma.config.ts ./prisma.config.ts
 # Management script (db:migrate / db:backup / db:restore) used by upgrade flows.
 COPY --from=builder /app/scripts ./scripts
 
+# PDF smoke test (task 61-01): read and render a generated PDF with the same
+# libraries the ingestion pipeline uses. The build fails if pdfjs, pdftoppm or
+# pdfdown cannot do it, instead of documents indexing with no text later.
+RUN node scripts/pdf-smoke.mjs
+
 # Entrypoint.
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
