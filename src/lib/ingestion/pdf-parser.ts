@@ -1,17 +1,15 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { createLogger } from '../logger';
-import { PdfDown } from '@d0paminedriven/pdfdown';
-import { applyNativeThreadDefaults } from '@/lib/runtime/native-threads';
-
-// rayon reads RAYON_NUM_THREADS on first use; set it before any pdfdown call
-// (covers scripts and tests that do not go through instrumentation.ts).
-applyNativeThreadDefaults();
+import { PdfiumDocument } from './pdfium-document';
 
 const logger = createLogger('PDFParser');
 
+/** Pages with fewer characters than this from PDFium are re-read with pdfjs. */
+export const PDFJS_PAGE_FALLBACK_MIN_CHARS = 20;
+
 // ---------------------------------------------------------------------------
-// pdfjs-dist lazy init (fallback for PDFs where pdfdown extracts no text)
+// pdfjs-dist lazy init (fallback for PDFs where PDFium extracts no text)
 // ---------------------------------------------------------------------------
 let _pdfjsLib: any = null;
 
@@ -93,7 +91,7 @@ export type ProgressCallback = (processed: number, total: number) => void;
 export interface PDFParserConfig {
   /** Number of pages to process per batch (default: 50) */
   batchSize: number;
-  /** Scale factor for page rendering (default: 1.5) — kept for interface compat, unused by pdfdown */
+  /** Scale factor for page rendering (default: 1.5) — kept for interface compat, unused by PDFium */
   renderScale: number;
 }
 
@@ -103,13 +101,12 @@ const DEFAULT_CONFIG: PDFParserConfig = {
 };
 
 /**
- * Cached PDF buffer + PdfDown instance for reuse across pipeline stages
+ * Cached PDF buffer + PdfiumDocument for reuse across pipeline stages
  */
 interface CachedDocument {
-  buffer: Buffer;
-  pdfDown: PdfDown;
+  pdf: PdfiumDocument;
   refCount: number;
-  /** Cached result of pdfDown.imagesPerPageAsync() — populated on first call */
+  /** Cached result of pdf.imagesPerPageAsync() — populated on first call */
   imagesPerPage?: { page: number; imageIndex: number; width: number; height: number; data: Buffer }[];
 }
 
@@ -261,11 +258,13 @@ export function joinRRLines(lines: RRLine[]): string {
 
 /**
  * PDFParser class for extracting text and images from PDF files.
- * Uses @d0paminedriven/pdfdown (native Rust via NAPI) for extraction.
- * Handles JPEG2000 natively — no browser polyfills or WASM hacks needed.
+ * Uses PDFium (@hyzyla/pdfium, WebAssembly) on worker threads for text,
+ * images and page counts, with pdfjs-dist (legacy build) as the text fallback
+ * for pages PDFium reads as empty. Task 61-03 replaced pdfdown, which read no
+ * text at all from some court PDFs.
  *
- * All pdfdown calls use the *Async variants which run on the libuv thread
- * pool, keeping the Node.js event loop free for HTTP requests and SSE.
+ * PDFium runs in src/lib/pdfium/pool.ts worker threads, keeping the Node.js
+ * event loop free for HTTP requests and SSE.
  *
  * Includes a document cache so the pipeline can load a PDF once
  * and reuse it across text extraction, OCR fallback, and exhibit
@@ -284,32 +283,27 @@ export class PDFParser {
    * method calls. Call releaseDocument() when done to free memory.
    *
    * @param filePath - Path to the PDF file
-   * @returns The cached PdfDown instance
+   * @returns The cached PdfiumDocument
    */
-  async loadDocument(filePath: string): Promise<PdfDown> {
+  async loadDocument(filePath: string): Promise<PdfiumDocument> {
     const existing = this.documentCache.get(filePath);
     if (existing) {
       existing.refCount++;
       logger.debug('Document cache hit (refCount++)', { filePath, refCount: existing.refCount });
-      return existing.pdfDown;
+      return existing.pdf;
     }
 
-    const buffer = await fs.readFile(filePath);
-    const pdfDown = new PdfDown(buffer);
+    const pdf = new PdfiumDocument(filePath);
 
-    this.documentCache.set(filePath, { buffer, pdfDown, refCount: 1 });
-    const meta = await pdfDown.metadataAsync();
-    logger.debug('Document loaded into cache', {
-      filePath,
-      numPages: meta.pageCount,
-      fileSizeMB: (buffer.byteLength / 1024 / 1024).toFixed(1),
-    });
-    return pdfDown;
+    this.documentCache.set(filePath, { pdf, refCount: 1 });
+    const meta = await pdf.metadataAsync();
+    logger.debug('Document loaded into cache', { filePath, numPages: meta.pageCount });
+    return pdf;
   }
 
   /**
    * Release a previously loaded document. When refCount reaches 0 the
-   * cached buffer and PdfDown instance are dropped.
+   * cached buffer and PdfiumDocument are dropped.
    *
    * @param filePath - Path to the PDF file
    */
@@ -327,25 +321,23 @@ export class PDFParser {
   }
 
   /**
-   * Get a PdfDown instance — from cache if available, otherwise load fresh.
+   * Get a PdfiumDocument — from cache if available, otherwise load fresh.
    * Returns a flag indicating whether the instance came from cache
    * (callers should NOT drop cached instances).
    */
-  private async getOrLoadPdfDown(filePath: string): Promise<{ pdfDown: PdfDown; cached: boolean }> {
+  private async getOrLoadDocument(filePath: string): Promise<{ pdf: PdfiumDocument; cached: boolean }> {
     const existing = this.documentCache.get(filePath);
     if (existing) {
-      return { pdfDown: existing.pdfDown, cached: true };
+      return { pdf: existing.pdf, cached: true };
     }
 
-    // Not in cache — load a one-off copy
-    const buffer = await fs.readFile(filePath);
-    const pdfDown = new PdfDown(buffer);
-    return { pdfDown, cached: false };
+    // Not in cache — a one-off handle (PDFium reads the file on its worker)
+    return { pdf: new PdfiumDocument(filePath), cached: false };
   }
 
   /**
    * Get images-per-page from cache, or extract once and cache the result.
-   * This avoids calling pdfDown.imagesPerPageAsync() hundreds of times
+   * This avoids calling pdf.imagesPerPageAsync() hundreds of times
    * for large documents (previously called per-page during OCR).
    */
   private async getImagesPerPage(filePath: string): Promise<{ page: number; imageIndex: number; width: number; height: number; data: Buffer }[]> {
@@ -354,8 +346,8 @@ export class PDFParser {
       return entry.imagesPerPage;
     }
 
-    const { pdfDown } = await this.getOrLoadPdfDown(filePath);
-    const images = await pdfDown.imagesPerPageAsync();
+    const { pdf } = await this.getOrLoadDocument(filePath);
+    const images = await pdf.imagesPerPageAsync();
 
     // Cache if document is in the cache
     if (entry) {
@@ -368,7 +360,7 @@ export class PDFParser {
 
   /**
    * Extract text from all pages of a PDF file.
-   * Uses pdfdown's async NAPI call which runs on libuv's thread pool,
+   * Uses PDFium on a worker thread (src/lib/pdfium/pool.ts),
    * keeping the event loop free for UI requests.
    *
    * @param filePath - Path to the PDF file
@@ -376,9 +368,9 @@ export class PDFParser {
    * @returns Array of PageText objects containing text and metadata for each page
    */
   async extractText(filePath: string, onProgress?: ProgressCallback): Promise<PageText[]> {
-    const { pdfDown } = await this.getOrLoadPdfDown(filePath);
+    const { pdf } = await this.getOrLoadDocument(filePath);
 
-    const rawPages = await pdfDown.textPerPageAsync();
+    const rawPages = await pdf.textPerPageAsync();
     const numPages = rawPages.length;
     const batchSize = this.config.batchSize;
 
@@ -390,10 +382,10 @@ export class PDFParser {
       textDensity: rp.text.trim().length, // Use trimmed length to detect whitespace-only pages
     }));
 
-    // Check if pdfdown returned mostly empty/whitespace pages — if so, fall back to pdfjs-dist
+    // Check if PDFium returned mostly empty/whitespace pages — if so, fall back to pdfjs-dist
     const emptyPages = pages.filter(p => p.textDensity === 0).length;
     if (numPages > 0 && emptyPages / numPages >= 0.8) {
-      logger.warn(`pdfdown extracted no text from ${emptyPages}/${numPages} pages, falling back to pdfjs-dist`, { filePath });
+      logger.warn(`PDFium extracted no text from ${emptyPages}/${numPages} pages, falling back to pdfjs-dist`, { filePath });
       try {
         pages = await this.extractTextWithPdfjs(filePath);
         logger.info(`pdfjs-dist fallback extracted text`, {
@@ -402,32 +394,33 @@ export class PDFParser {
           pagesWithText: pages.filter(p => p.textDensity > 0).length,
         });
       } catch (err) {
-        logger.error(`pdfjs-dist fallback failed, using pdfdown results`, {
+        logger.error(`pdfjs-dist fallback failed, using PDFium results`, {
           filePath,
-          error: err instanceof Error ? err.message : String(err),
+          error: err instanceof Error ? err.message : ((err as any)?.message ?? JSON.stringify(err)),
         });
-        // Keep original pdfdown results
+        // Keep original PDFium results
       }
     }
 
-    // Per-page pdfjs fallback: pdfdown sometimes fails on specific pages (tables,
+    // Per-page pdfjs fallback: PDFium sometimes fails on specific pages (tables,
     // index pages, certain font encodings) returning only whitespace while pdfjs-dist
     // extracts text successfully. Re-extract those pages individually.
-    const whitespacePages = pages.filter(p => p.textDensity === 0 && p.text.length > 0);
+    // Any page with little text gets a pdfjs attempt: PDFium can miss text that
+    // pdfjs recovers (fonts with no usable Unicode map; task 61-02, document E).
+    const whitespacePages = pages.filter(p => p.textDensity < PDFJS_PAGE_FALLBACK_MIN_CHARS);
     if (whitespacePages.length > 0 && whitespacePages.length < numPages) {
-      logger.info(`${whitespacePages.length} pages have whitespace-only text from pdfdown, trying per-page pdfjs fallback`, {
+      logger.info(`${whitespacePages.length} pages have little or no text from PDFium, trying per-page pdfjs fallback`, {
         pages: whitespacePages.map(p => p.pageNumber),
       });
       try {
         const pdfjsPages = await this.extractTextWithPdfjsPages(filePath, whitespacePages.map(p => p.pageNumber));
         let recovered = 0;
         for (const pdfjsPage of pdfjsPages) {
-          if (pdfjsPage.textDensity > 0) {
-            const idx = pages.findIndex(p => p.pageNumber === pdfjsPage.pageNumber);
-            if (idx >= 0) {
-              pages[idx] = pdfjsPage;
-              recovered++;
-            }
+          const idx = pages.findIndex(p => p.pageNumber === pdfjsPage.pageNumber);
+          // Keep whichever engine read more text for this page.
+          if (idx >= 0 && pdfjsPage.textDensity > pages[idx].textDensity) {
+            pages[idx] = pdfjsPage;
+            recovered++;
           }
         }
         if (recovered > 0) {
@@ -435,7 +428,7 @@ export class PDFParser {
         }
       } catch (err) {
         logger.warn(`pdfjs per-page fallback failed`, {
-          error: err instanceof Error ? err.message : String(err),
+          error: err instanceof Error ? err.message : ((err as any)?.message ?? JSON.stringify(err)),
         });
       }
     }
@@ -464,7 +457,7 @@ export class PDFParser {
   }
 
   /**
-   * Fallback text extraction using pdfjs-dist when pdfdown returns empty text.
+   * Fallback text extraction using pdfjs-dist when PDFium returns empty text.
    */
   private async extractTextWithPdfjs(filePath: string): Promise<PageText[]> {
     const pdfjsLib = await getPdfjsLib();
@@ -492,7 +485,7 @@ export class PDFParser {
   }
 
   /**
-   * Per-page pdfjs-dist fallback for specific pages where pdfdown returned whitespace-only text.
+   * Per-page pdfjs-dist fallback for specific pages where PDFium returned whitespace-only text.
    * More efficient than extractTextWithPdfjs (which extracts ALL pages).
    */
   private async extractTextWithPdfjsPages(filePath: string, pageNumbers: number[]): Promise<PageText[]> {
@@ -523,7 +516,7 @@ export class PDFParser {
 
   /**
    * Render a single PDF page to a PNG image buffer.
-   * With pdfdown, we extract embedded images from the page instead of
+   * With PDFium, we extract embedded images from the page instead of
    * rendering the whole page through a canvas. For pages with embedded
    * images (scanned docs), this returns the first image. For truly
    * empty pages, returns a minimal blank PNG.
@@ -533,9 +526,9 @@ export class PDFParser {
    * @returns PNG image buffer of the rendered page
    */
   async renderPageToImage(filePath: string, pageNumber: number): Promise<Buffer> {
-    const { pdfDown } = await this.getOrLoadPdfDown(filePath);
+    const { pdf } = await this.getOrLoadDocument(filePath);
 
-    const meta = await pdfDown.metadataAsync();
+    const meta = await pdf.metadataAsync();
     if (pageNumber < 1 || pageNumber > meta.pageCount) {
       throw new Error(`Page ${pageNumber} out of range (1-${meta.pageCount})`);
     }
@@ -565,17 +558,17 @@ export class PDFParser {
 
   /**
    * Extract embedded images from a PDF file.
-   * pdfdown returns PNG-encoded buffers directly — no sharp conversion needed.
+   * PDFium returns PNG-encoded buffers directly — no sharp conversion needed.
    *
    * @param filePath - Path to the PDF file
    * @param onProgress - Optional progress callback
    * @returns Array of ExtractedImage objects
    */
   async extractImages(filePath: string, onProgress?: ProgressCallback): Promise<ExtractedImage[]> {
-    const { pdfDown } = await this.getOrLoadPdfDown(filePath);
+    const { pdf } = await this.getOrLoadDocument(filePath);
 
     const rawImages = await this.getImagesPerPage(filePath);
-    const meta = await pdfDown.metadataAsync();
+    const meta = await pdf.metadataAsync();
     const numPages = meta.pageCount;
     const batchSize = this.config.batchSize;
 
@@ -606,9 +599,9 @@ export class PDFParser {
    * @returns Array of ExtractedImage objects from that page
    */
   async extractPageImages(filePath: string, pageNumber: number): Promise<ExtractedImage[]> {
-    const { pdfDown } = await this.getOrLoadPdfDown(filePath);
+    const { pdf } = await this.getOrLoadDocument(filePath);
 
-    const meta = await pdfDown.metadataAsync();
+    const meta = await pdf.metadataAsync();
     if (pageNumber < 1 || pageNumber > meta.pageCount) {
       throw new Error(`Page ${pageNumber} out of range (1-${meta.pageCount})`);
     }
@@ -658,7 +651,7 @@ export class PDFParser {
   }
 
   /**
-   * Extract images from specific pages only (pdfdown fallback for when poppler is unavailable).
+   * Extract images from specific pages only (PDFium fallback for when poppler is unavailable).
    * Uses the cached imagesPerPage data and filters by the given page set.
    *
    * @param filePath - Path to the PDF file
@@ -682,7 +675,7 @@ export class PDFParser {
    * Layout-aware text extraction for Reporter's Record (RR) documents.
    * Uses pdfjs-dist's getTextContent() with positional data (transform matrix)
    * to reconstruct line-by-line text and detect the left-margin line numbers
-   * (1-25) that pdfdown collapses into a single run.
+   * (1-25) that PDFium collapses into a single run.
    *
    * @param filePath - Path to the PDF file
    * @param onProgress - Optional progress callback
@@ -732,8 +725,8 @@ export class PDFParser {
    * @returns Number of pages in the PDF
    */
   async getPageCount(filePath: string): Promise<number> {
-    const { pdfDown } = await this.getOrLoadPdfDown(filePath);
-    const meta = await pdfDown.metadataAsync();
+    const { pdf } = await this.getOrLoadDocument(filePath);
+    const meta = await pdf.metadataAsync();
     return meta.pageCount;
   }
 
@@ -746,15 +739,15 @@ export class PDFParser {
    * @returns true if the page has at least one image
    */
   async pageHasImages(filePath: string, pageNumber: number): Promise<boolean> {
-    const { pdfDown } = await this.getOrLoadPdfDown(filePath);
+    const { pdf } = await this.getOrLoadDocument(filePath);
 
-    const meta = await pdfDown.metadataAsync();
+    const meta = await pdf.metadataAsync();
     if (pageNumber < 1 || pageNumber > meta.pageCount) {
       throw new Error(`Page ${pageNumber} out of range (1-${meta.pageCount})`);
     }
 
     // pdfDocument().imagePages lists pages that have images
-    const doc = await pdfDown.documentAsync();
+    const doc = await pdf.documentAsync();
     return doc.imagePages.includes(pageNumber);
   }
 }

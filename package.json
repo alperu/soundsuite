@@ -28,6 +28,7 @@
     "@eslint/eslintrc": "^3.3.3",
     "@gutenye/ocr-node": "^1.4.8",
     "@haxall/haxall": "^4.0.4",
+    "@hyzyla/pdfium": "^3.0.1",
     "@intevation/tiptap-extension-office-paste": "^0.1.2",
     "@lancedb/lancedb": "^0.26.2",
     "@langchain/core": "^1.1.39",

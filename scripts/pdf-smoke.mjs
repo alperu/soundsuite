@@ -13,9 +13,10 @@
  * Usage: node scripts/pdf-smoke.mjs   (from the app root)
  */
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const SENTENCE = 'Sound Suite smoke test 4711';
 
@@ -73,13 +74,34 @@ await check('pdftoppm render', () => {
   return `${size} bytes`;
 });
 
-// 3. pdfdown — first-pass text extraction.
-await check('pdfdown text', async () => {
-  const { PdfDown } = await import('@d0paminedriven/pdfdown');
-  const pages = await new PdfDown(readFileSync(pdfPath)).textPerPageAsync();
+// 3. PDFium worker — first-pass text, images and page render (task 61-03).
+// Runs the real worker file the app uses, so a missing .wasm, worker file or
+// sharp binding fails the build.
+const workerPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'native-workers', 'pdfium-worker.mjs');
+async function pdfiumOp(op, extra = {}) {
+  const { Worker } = await import('node:worker_threads');
+  const worker = new Worker(workerPath);
+  try {
+    return await new Promise((resolve, reject) => {
+      worker.once('error', reject);
+      worker.on('message', (m) => (m.error ? reject(new Error(m.error.message)) : resolve(m.ok)));
+      worker.postMessage({ id: 1, op, file: pdfPath, ...extra });
+    });
+  } finally {
+    await worker.terminate();
+  }
+}
+await check('PDFium text', async () => {
+  const pages = await pdfiumOp('text');
   const text = pages.map((p) => p.text).join('');
   if (!text.includes(SENTENCE)) throw new Error(`text was ${JSON.stringify(text)}`);
   return `${pages.length} page(s)`;
+});
+await check('PDFium render', async () => {
+  const r = await pdfiumOp('render', { page: 1, scale: 0.5 });
+  const png = Buffer.from(r.data);
+  if (png.subarray(1, 4).toString('latin1') !== 'PNG') throw new Error('not a PNG');
+  return `${r.width}x${r.height}, ${png.length} bytes`;
 });
 
 rmSync(dir, { recursive: true, force: true });

@@ -1,14 +1,14 @@
 import { PDFParser, PDFParserConfig, isImageOcrWorthy, MIN_OCR_WIDTH, MIN_OCR_HEIGHT, MIN_OCR_AREA, MIN_OCR_BYTES } from '../pdf-parser';
-import * as fs from 'fs/promises';
+import { PdfiumDocument } from '../pdfium-document';
 
-// Mock pdfdown — all methods return promises (async NAPI variants)
+// Mock the PDFium adapter — same four async methods pdfdown had
 const mockTextPerPageAsync = jest.fn();
 const mockImagesPerPageAsync = jest.fn();
 const mockMetadataAsync = jest.fn();
 const mockDocumentAsync = jest.fn();
 
-jest.mock('@d0paminedriven/pdfdown', () => ({
-  PdfDown: jest.fn().mockImplementation(() => ({
+jest.mock('../pdfium-document', () => ({
+  PdfiumDocument: jest.fn().mockImplementation(() => ({
     textPerPageAsync: mockTextPerPageAsync,
     imagesPerPageAsync: mockImagesPerPageAsync,
     metadataAsync: mockMetadataAsync,
@@ -199,18 +199,17 @@ describe('PDFParser', () => {
       await parser.loadDocument('/test/file.pdf');
       await parser.extractText('/test/file.pdf');
 
-      // fs.readFile should only be called once (for loadDocument)
-      // extractText uses cache
-      expect(fs.readFile).toHaveBeenCalledTimes(1);
+      // One PdfiumDocument for loadDocument; extractText reuses it
+      expect(PdfiumDocument).toHaveBeenCalledTimes(1);
     });
 
     it('should release documents from cache', async () => {
       await parser.loadDocument('/test/file.pdf');
       await parser.releaseDocument('/test/file.pdf');
 
-      // After release, next call should read from disk again
+      // After release, the next call opens a new handle
       await parser.extractText('/test/file.pdf');
-      expect(fs.readFile).toHaveBeenCalledTimes(2);
+      expect(PdfiumDocument).toHaveBeenCalledTimes(2);
     });
   });
 

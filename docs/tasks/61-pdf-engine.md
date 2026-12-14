@@ -1,6 +1,6 @@
 # Task 61 — One PDF engine that cannot fail silently
 
-**Date:** 2026-12-14 · **Status:** 61-01 done (smoke test in the image build, Jest import guard); 61-02 spike done — `pdfium` replaces `pdfdown` but not `pdfjs`, see [findings](61-02-findings.md); 61-03, 61-04 proposed.
+**Date:** 2026-12-14 · **Status:** 61-01 done (smoke test in the image build, Jest import guard); 61-02 spike done — `pdfium` replaces `pdfdown` but not `pdfjs`, see [findings](61-02-findings.md); 61-03 step 1 done (PDFium replaces pdfdown); 61-04 proposed.
 
 No case names, cause numbers, file names or document IDs appear in this document.
 
@@ -68,12 +68,27 @@ Pass: `pdfium` reads at least as many pages with text as `pdfjs` on every file, 
 pages, and stays inside the container memory cap on the largest file. Risk to measure:
 WebAssembly is single-threaded with a 4 GB memory ceiling.
 
-### 61-03 — Migrate to one engine (proposed, after 61-02)
+### 61-03 — Migrate to one engine (step 1 done)
 
-If 61-02 passes: one `PdfEngine` interface (text, chars with boxes, render, images,
-metadata) with `pdfium` as the main implementation and Poppler as the render fallback.
-Remove server-side `pdfjs` and `pdfdown`. Each fallback logs at WARN with a counter that the
-dashboard shows, so a fallback that fires on every page is visible.
+**Step 1 (done): PDFium replaces pdfdown.** `@hyzyla/pdfium` 3.0.1 (MIT, Google's PDFium as
+WebAssembly) now does first-pass text, embedded images, page counts and the image-page list.
+- PDFium calls are synchronous, so they run on a pool of `worker_threads`
+  (`src/lib/pdfium/pool.ts`, worker `native-workers/pdfium-worker.mjs`). The pool size is
+  `PDFIUM_THREADS`, or a quarter of the CPUs (1 to 4). Each job opens, uses and closes the
+  document, so WASM memory is freed after every call.
+- `PdfiumDocument` (`src/lib/ingestion/pdfium-document.ts`) has the four methods the parser
+  used from `PdfDown`, so the parser's caching and fallbacks are unchanged.
+- `pdfjs` (legacy build) stays as the text fallback. A page with fewer than 20 characters
+  from PDFium is re-read with pdfjs, and the parser keeps whichever engine read more text
+  (document E in the findings).
+- The worker file and the package sit outside the Next.js bundle. The Dockerfile copies
+  both, and `scripts/pdf-smoke.mjs` runs the real worker (text and render) during the build.
+- Tests: `src/lib/pdfium/__tests__/pdfium-document.test.ts` runs real PDFium on generated PDFs.
+
+**Step 2 (proposed):** one `PdfEngine` interface (text, chars with boxes, render, images,
+metadata) with PDFium as the main implementation and Poppler as the render fallback. Remove
+`pdfdown` from `package.json` once step 1 has run in production. Each fallback logs at WARN
+with a counter that the dashboard shows, so a fallback that fires on every page is visible.
 
 ### 61-04 — Re-index safety (proposed)
 

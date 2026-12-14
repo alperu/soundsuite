@@ -134,6 +134,12 @@ COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
 # the build if the worker files are missing.
 COPY --from=builder /app/node_modules/pdfjs-dist ./node_modules/pdfjs-dist
 RUN ls -l node_modules/pdfjs-dist/build/pdf.worker.mjs node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs
+# PDFium (task 61-03) is the first-pass PDF engine. It runs on worker threads
+# from native-workers/pdfium-worker.mjs, outside the Next.js bundle, so output
+# tracing sees neither the worker file nor the package and its .wasm. Copy both.
+COPY --from=builder /app/node_modules/@hyzyla/pdfium ./node_modules/@hyzyla/pdfium
+COPY --from=builder /app/native-workers ./native-workers
+RUN ls -l node_modules/@hyzyla/pdfium/dist/pdfium.wasm native-workers/pdfium-worker.mjs
 COPY --from=builder /app/node_modules/onnxruntime-node ./node_modules/onnxruntime-node
 RUN v="$(node -p "require('./node_modules/onnxruntime-node/package.json').version")" \
     && rm -rf node_modules/onnxruntime-node/bin/napi-v3/darwin node_modules/onnxruntime-node/bin/napi-v3/win32 \
@@ -159,7 +165,7 @@ COPY --from=builder /app/scripts ./scripts
 
 # PDF smoke test (task 61-01): read and render a generated PDF with the same
 # libraries the ingestion pipeline uses. The build fails if pdfjs, pdftoppm or
-# pdfdown cannot do it, instead of documents indexing with no text later.
+# the PDFium worker cannot do it, instead of documents indexing with no text later.
 RUN node scripts/pdf-smoke.mjs
 
 # Entrypoint.

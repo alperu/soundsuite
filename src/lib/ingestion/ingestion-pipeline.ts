@@ -788,7 +788,7 @@ export class IngestionPipeline {
       // POPPLER-FIRST FLOW: scan metadata → detect boundaries → targeted extraction
       // ═══════════════════════════════════════════════════════════════════
 
-      // Stage: image-scan — fast metadata scan via poppler (or pdfdown fallback)
+      // Stage: image-scan — fast metadata scan via poppler (or PDFium fallback)
       await this.publishProgress(documentId, 'image-scan', 'Scanning image metadata...', 25);
       let worthyImagePages = new Set<number>();
       let popplerImages: PdfImageInfo[] | null = null;
@@ -807,11 +807,11 @@ export class IngestionPipeline {
             worthyPages: worthyImagePages.size,
           });
         } else {
-          // Fallback: use pdfdown's imagePages list
-          const { pdfDown } = await (this.pdfParser as any).getOrLoadPdfDown(filePath);
-          const doc = await pdfDown.documentAsync();
+          // Fallback: use PDFium's image page list
+          const { pdf } = await (this.pdfParser as any).getOrLoadDocument(filePath);
+          const doc = await pdf.documentAsync();
           worthyImagePages = new Set<number>(doc.imagePages as number[]);
-          this.logger.info(`Poppler not available, using pdfdown image page list: ${worthyImagePages.size} pages with images`, {
+          this.logger.info(`Poppler not available, using PDFium image page list: ${worthyImagePages.size} pages with images`, {
             documentId,
             pagesWithImages: worthyImagePages.size,
           });
