@@ -1,6 +1,6 @@
 # Task 61 — One PDF engine that cannot fail silently
 
-**Date:** 2026-12-14 · **Status:** 61-01 in progress; 61-02 spike in progress; 61-03, 61-04 proposed.
+**Date:** 2026-12-14 · **Status:** 61-01 done (smoke test in the image build, Jest import guard); 61-02 spike done — pass, see [findings](61-02-findings.md); 61-03, 61-04 proposed.
 
 No case names, cause numbers, file names or document IDs appear in this document.
 
