@@ -38,7 +38,17 @@ services:
     restart: unless-stopped
     network_mode: "container:soundsuite-net"
     env_file: soundsuite.env
+    # CPU and memory caps. basws42 has 112 logical CPUs and also runs fantom, axon,
+    # expedat and sidecarmaster. Uncapped, a full re-index drove this container to
+    # ~11,900% CPU (2026-12-14), the host hit 99% and dropped off the network.
+    # The quota does not change what `nproc` reports inside the container, so the
+    # thread-pool variables below keep native libraries from sizing pools to 112.
+    cpus: 16
+    mem_limit: 24g
     environment:
+      UV_THREADPOOL_SIZE: "8"      # Node/libuv pool (sharp, fs, crypto)
+      VIPS_CONCURRENCY: "2"        # libvips threads per sharp operation
+      OMP_NUM_THREADS: "2"         # OpenMP users (onnxruntime, tesseract)
       SOUND_SUITE_DATA_DIR: /data
       DATABASE_URL: file:/data/v1/db/sound-suite.db
       SS_DATA_ROOT: /data/v1
