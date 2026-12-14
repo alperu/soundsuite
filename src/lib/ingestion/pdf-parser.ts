@@ -32,7 +32,7 @@ async function getPdfjsLib() {
       static fromFloat64Array(a: Float64Array) { return new DOMMatrix(Array.from(a)); }
     };
   }
-  _pdfjsLib = await import('pdfjs-dist');
+  _pdfjsLib = await import('pdfjs-dist/legacy/build/pdf.mjs'); // legacy: the main build needs Promise.try (Node 24+); the image runs Node 22
   _pdfjsLib.GlobalWorkerOptions.workerPort = null;
   return _pdfjsLib;
 }

@@ -49,7 +49,7 @@ function ensureDOMMatrix() {
 async function getPdfjsLib() {
   if (_pdfjsLib) return _pdfjsLib;
   ensureDOMMatrix();
-  _pdfjsLib = await import('pdfjs-dist');
+  _pdfjsLib = await import('pdfjs-dist/legacy/build/pdf.mjs'); // legacy: the main build needs Promise.try (Node 24+); the image runs Node 22
   _pdfjsLib.GlobalWorkerOptions.workerPort = null;
   return _pdfjsLib;
 }
