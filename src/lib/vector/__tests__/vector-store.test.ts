@@ -559,4 +559,44 @@ describe('VectorStore', () => {
       expect(results[0].metadata.exhibitPath).toBeUndefined();
     });
   });
+
+  describe('dimension guard', () => {
+    const chunk = (embedding: number[], documentId = 'doc1'): EmbeddedChunk => ({
+      text: 'synthetic text',
+      embedding,
+      metadata: { documentId, caseId: 'case1', pageNumber: 1, chunkIndex: 0, isExhibit: false },
+    });
+
+    it('refuses vectors wider than the stored column and writes nothing', async () => {
+      await vectorStore.initialize();
+      await vectorStore.insertChunks([chunk([0.1, 0.2, 0.3, 0.4])]);
+
+      await expect(vectorStore.insertChunks([chunk([0.1, 0.2, 0.3, 0.4, 0.5, 0.6], 'doc2')]))
+        .rejects.toMatchObject({ code: 'EMBEDDING_DIMENSION_MISMATCH' });
+
+      const results = await vectorStore.search({ vector: [0.1, 0.2, 0.3, 0.4], limit: 10 });
+      expect(results.map((r) => r.metadata.documentId)).toEqual(['doc1']);
+    });
+
+    it('refuses vectors narrower than the stored column', async () => {
+      await vectorStore.initialize();
+      await vectorStore.insertChunks([chunk([0.1, 0.2, 0.3, 0.4])]);
+      await expect(vectorStore.insertChunks([chunk([0.1, 0.2], 'doc2')]))
+        .rejects.toMatchObject({ code: 'EMBEDDING_DIMENSION_MISMATCH' });
+    });
+
+    it('refuses a batch whose vectors differ in width', async () => {
+      await vectorStore.initialize();
+      await expect(vectorStore.insertChunks([chunk([0.1, 0.2, 0.3, 0.4]), chunk([0.1, 0.2, 0.3], 'doc2')]))
+        .rejects.toMatchObject({ code: 'EMBEDDING_DIMENSION_MISMATCH' });
+    });
+
+    it('checks the column width even when the table holds no rows', async () => {
+      await vectorStore.initialize();
+      await vectorStore.insertChunks([chunk([0.1, 0.2, 0.3, 0.4])]);
+      await vectorStore.deleteByDocument('doc1');
+      await expect(vectorStore.insertChunks([chunk([0.1, 0.2, 0.3, 0.4, 0.5, 0.6], 'doc2')]))
+        .rejects.toMatchObject({ code: 'EMBEDDING_DIMENSION_MISMATCH' });
+    });
+  });
 });

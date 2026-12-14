@@ -288,6 +288,8 @@ export class VectorStore {
       return;
     }
 
+    await this.assertInsertDimensions(chunks);
+
     // Convert chunks to LanceDB rows (outside try so catch can reference them for table recreation)
     const rows: LanceDBRow[] = chunks.map((chunk) => ({
       id: this.generateId(),
@@ -497,6 +499,42 @@ export class VectorStore {
       ...this.rowToSearchResult(row),
       score: 0, // Plain table scan — no similarity or relevance score.
     }));
+  }
+
+  /**
+   * Refuse a write whose vectors do not match the table's vector column.
+   *
+   * LanceDB does NOT refuse a wider vector: converting the rows to the
+   * table's FixedSizeList[N] schema silently keeps the first N values. That is
+   * how a switch from a 2560-dim to a 4096-dim model once produced
+   * documents stamped with the new model but holding cut-down vectors, while
+   * every query (full width) failed with a dimension mismatch. The width is
+   * read from the schema, not from a row, so an emptied table is still checked.
+   */
+  private async assertInsertDimensions(chunks: EmbeddedChunk[]): Promise<void> {
+    const width = chunks[0].embedding?.length ?? 0;
+    const odd = chunks.find((c) => (c.embedding?.length ?? 0) !== width);
+    if (width === 0 || odd) {
+      throw dimensionMismatchError(odd?.embedding?.length ?? 0, width);
+    }
+    if (!this.table) return;
+    const columnWidth = await this.getVectorColumnWidth();
+    if (columnWidth !== null && columnWidth !== width) {
+      throw dimensionMismatchError(width, columnWidth);
+    }
+  }
+
+  /** Width of the FixedSizeList `vector` column, or null if it cannot be read. */
+  private async getVectorColumnWidth(): Promise<number | null> {
+    if (!this.table) return null;
+    try {
+      const schema = await this.table.schema();
+      const field = schema.fields.find((f: any) => f.name === 'vector');
+      const size = (field?.type as any)?.listSize;
+      return typeof size === 'number' && size > 0 ? size : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
