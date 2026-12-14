@@ -43,12 +43,14 @@ services:
     # ~11,900% CPU (2026-12-14), the host hit 99% and dropped off the network.
     # The quota does not change what `nproc` reports inside the container, so the
     # thread-pool variables below keep native libraries from sizing pools to 112.
-    cpus: 16
+    cpu_period: 100000
+    cpu_quota: 1600000   # 16 CPUs (compose v2.2.3 ignores cpus:)
     mem_limit: 24g
     environment:
       UV_THREADPOOL_SIZE: "8"      # Node/libuv pool (sharp, fs, crypto)
       VIPS_CONCURRENCY: "2"        # libvips threads per sharp operation
       OMP_NUM_THREADS: "2"         # OpenMP users (onnxruntime, tesseract)
+      RAYON_NUM_THREADS: "4"       # pdfdown (Rust/rayon) pool; sized to all CPUs if unset
       SOUND_SUITE_DATA_DIR: /data
       DATABASE_URL: file:/data/v1/db/sound-suite.db
       SS_DATA_ROOT: /data/v1

@@ -7,6 +7,10 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
 
+  // Cap native thread pools (pdfdown's rayon pool) before any PDF is parsed.
+  const { applyNativeThreadDefaults } = await import('./lib/runtime/native-threads');
+  applyNativeThreadDefaults();
+
   // Enable WAL mode + busy_timeout before any queries run
   import('./lib/db/prisma')
     .then(({ applySqlitePragmas }) => applySqlitePragmas())

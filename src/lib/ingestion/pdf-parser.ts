@@ -2,6 +2,11 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { createLogger } from '../logger';
 import { PdfDown } from '@d0paminedriven/pdfdown';
+import { applyNativeThreadDefaults } from '@/lib/runtime/native-threads';
+
+// rayon reads RAYON_NUM_THREADS on first use; set it before any pdfdown call
+// (covers scripts and tests that do not go through instrumentation.ts).
+applyNativeThreadDefaults();
 
 const logger = createLogger('PDFParser');
 
