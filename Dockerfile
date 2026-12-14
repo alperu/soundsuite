@@ -77,10 +77,16 @@ FROM node:22-bookworm-slim AS runner
 # Runtime libs only. No build toolchain. node:bookworm-slim already ships a
 # usable glibc; we add ca-certificates for outbound HTTPS (model download,
 # embedding APIs) and tini for clean PID-1 signal handling.
+# poppler-utils gives pdftoppm/pdfimages: PdfPageRenderer renders pages for OCR
+# with pdftoppm first. Without it every render fell back to pdfjs, which also
+# failed in this image (see the pdfjs-dist copy below), so scanned pages got no
+# OCR and whole documents indexed with zero text.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
       tini \
-    && rm -rf /var/lib/apt/lists/*
+      poppler-utils \
+    && rm -rf /var/lib/apt/lists/* \
+    && pdftoppm -v
 
 WORKDIR /app
 
@@ -121,6 +127,13 @@ COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
 # object file". Copy the whole package from the builder (same npm ci, same
 # version as @xenova/transformers resolves) and fail the build if the lib is
 # missing.
+# pdfjs-dist (server-side fallback renderer and annotation extraction). pdfjs
+# starts a "fake worker" by importing build/pdf.worker.mjs at run time, which
+# output file tracing cannot see, so the file was missing and every pdfjs call
+# failed with "Setting up fake worker failed". Copy the whole package and fail
+# the build if the worker files are missing.
+COPY --from=builder /app/node_modules/pdfjs-dist ./node_modules/pdfjs-dist
+RUN ls -l node_modules/pdfjs-dist/build/pdf.worker.mjs node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs
 COPY --from=builder /app/node_modules/onnxruntime-node ./node_modules/onnxruntime-node
 RUN v="$(node -p "require('./node_modules/onnxruntime-node/package.json').version")" \
     && rm -rf node_modules/onnxruntime-node/bin/napi-v3/darwin node_modules/onnxruntime-node/bin/napi-v3/win32 \
