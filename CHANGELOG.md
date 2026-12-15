@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.6.0](https://github.com/alperu/soundsuite/compare/v1.5.0...v1.6.0) (2026-12-15)
+
+
+### Features
+
+* **ingestion:** PDFium (`@hyzyla/pdfium`, WASM, in a worker-thread pool) replaces pdfdown for first-pass PDF text and images; pages with little text still fall back to pdfjs per page. Reads every page of six problem documents (task 61-03) ([91248eb](https://github.com/alperu/soundsuite/commit/91248ebf))
+* **embeddings:** OpenRouter is an embedding provider choice on the admin page ([98c68e9](https://github.com/alperu/soundsuite/commit/98c68e9d))
+
+
+### Bug Fixes
+
+* **ocr:** a page where the OCR model loops ("token repeat limit reached", or a repetition loop in the output) no longer fails its whole document. It goes to two backups (the image at 60 % width, then `repeat_penalty` 1.3); a page that still loops gets no text, like any other quality-gate rejection. The OCR cache no longer keeps rejected pages ([6d6ffb9](https://github.com/alperu/soundsuite/commit/6d6ffb9a))
+* **logger:** a details object passed as the error no longer prints `[object Object]`; FleetRouter `/acquire` and `/release` failures now show their cause ([5d0091a](https://github.com/alperu/soundsuite/commit/5d0091a2))
+* **sidecar:** 2.7.13, released through sidecarmaster: a stale HTTP fallback no longer clears a live WebSocket's heartbeat, and commands that arrive over HTTP always post their result ([fbc84d7](https://github.com/alperu/soundsuite/commit/fbc84d74))
+* **vector:** refuse embeddings whose width differs from the vector column ([b24ed23](https://github.com/alperu/soundsuite/commit/b24ed235))
+* **ingestion:** load the pdfjs legacy build on the server ([f41ed10](https://github.com/alperu/soundsuite/commit/f41ed10c))
+* **docker:** ship pdftoppm and the pdfjs worker in the runtime image; PDF smoke test at build time ([6380bd7](https://github.com/alperu/soundsuite/commit/6380bd70), [9c0362d](https://github.com/alperu/soundsuite/commit/9c0362d9))
+* **ingestion:** cap pdfdown's rayon thread pool ([09b6b90](https://github.com/alperu/soundsuite/commit/09b6b902))
+* **deploy:** cap the basws42 app container at 16 CPUs / 24 GB and limit native thread pools ([d7d6cb4](https://github.com/alperu/soundsuite/commit/d7d6cb45))
+* **embeddings:** stale-model banner under cloud-only embedding routing ([d32c757](https://github.com/alperu/soundsuite/commit/d32c7577))
+
 ## [1.5.0](https://github.com/alperu/soundsuite/compare/v1.4.1...v1.5.0) (2026-11-20)
 
 
