@@ -38,6 +38,37 @@ const OCR_PROMPT = `OCR this document page. Output only the raw text. No comment
 
 const MAX_RETRIES = 3;
 const DEFAULT_TIMEOUT_MS = 90_000;
+
+/** Ollama's abort when the model emits the same token too many times. */
+const LOOP_ERROR_RE = /token repeat limit/i;
+
+/**
+ * What to try when the model loops on a page (bug 2026-12-14). At
+ * temperature 0 an identical request loops identically, so retrying it is
+ * wasted. Measured on real loop pages: the image at 60 % width read cleanly
+ * on every page that looped; repeat_penalty 1.3 also broke loops but cut one
+ * normal page to 9 characters, so it goes second. Every output still passes
+ * the quality gate.
+ */
+const LOOP_BACKUPS: ReadonlyArray<{ name: string; scale?: number; options?: Record<string, number> }> = [
+  { name: 'downscale-0.6', scale: 0.6 },
+  { name: 'repeat-penalty-1.3', options: { repeat_penalty: 1.3, repeat_last_n: 256 } },
+];
+
+class OcrLoopError extends Error {
+  constructor(message: string) { super(message); this.name = 'OcrLoopError'; }
+}
+
+async function downscale(image: Buffer, scale: number): Promise<Buffer | null> {
+  try {
+    const sharp = (await import('sharp')).default;
+    const meta = await sharp(image).metadata();
+    if (!meta.width) return null;
+    return await sharp(image).resize({ width: Math.max(1, Math.round(meta.width * scale)) }).png().toBuffer();
+  } catch {
+    return null;
+  }
+}
 const BASE_DELAY_MS = 3_000;
 const MAX_JITTER_MS = 1_000; // random jitter added to each retry delay
 
@@ -268,7 +299,8 @@ export class OllamaOCREngine implements ITaskOCREngine {
 
         if (!response.ok) {
           const errorText = await response.text();
-          throw new Error(`Ollama returned ${response.status}: ${errorText}`);
+          const msg = `Ollama returned ${response.status}: ${errorText}`;
+          throw LOOP_ERROR_RE.test(errorText) ? new OcrLoopError(msg) : new Error(msg);
         }
 
         const result = await response.json();
@@ -312,6 +344,12 @@ export class OllamaOCREngine implements ITaskOCREngine {
             salvagedFromLength: text.length,
           };
         }
+        if (!quality.ok && quality.reasons.includes('repetition-loop')) {
+          logger.warn('Ollama OCR output is a repetition loop — trying the loop backups', {
+            model: this.model, task, textLength: text.length, durationMs, reasons: quality.reasons,
+          });
+          return await this.recoverFromLoop(host, imageBuffer, task);
+        }
         if (!quality.ok) {
           logger.warn('Ollama OCR output failed quality gate — discarding', {
             model: this.model,
@@ -353,6 +391,12 @@ export class OllamaOCREngine implements ITaskOCREngine {
           confidence: text.length > 0 ? 1.0 : 0,
         };
       } catch (error) {
+        if (error instanceof OcrLoopError) {
+          logger.warn('Ollama aborted OCR on a token loop — trying the loop backups', {
+            host, model: this.model, task, durationMs: Date.now() - startTime,
+          });
+          return await this.recoverFromLoop(host, imageBuffer, task);
+        }
         lastError = error instanceof Error ? error : new Error(String(error));
         const durationMs = Date.now() - startTime;
 
@@ -389,6 +433,64 @@ export class OllamaOCREngine implements ITaskOCREngine {
         releaseEndpoint('ocr', sidecarUrl);
       }
     }
+  }
+
+  /**
+   * The model looped on this page. Try each LOOP_BACKUPS entry once; accept the
+   * first output that passes the quality gate. If every one loops or fails the
+   * gate, return a REJECTED result (no text) — the same outcome as any other
+   * quality-gate rejection — rather than throwing: one looping page used to
+   * fail its whole document. A non-loop host error still throws.
+   * Runs inside recognizeTask's try, so the lease is still released.
+   */
+  private async recoverFromLoop(host: string, imageBuffer: Buffer, task: OcrTask): Promise<OCRResult> {
+    const prompt = this.caps.promptStyle === 'fixed-task'
+      ? (this.caps.taskPrompts?.[task] ?? this.caps.fixedTaskPrompt ?? 'OCR:')
+      : OCR_PROMPT;
+    const tried: string[] = [];
+    for (const b of LOOP_BACKUPS) {
+      const image = b.scale ? await downscale(imageBuffer, b.scale) : imageBuffer;
+      if (!image) continue;
+      tried.push(b.name);
+      const startTime = Date.now();
+      const response = await fetch(`${host}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(this.timeoutMs),
+        body: JSON.stringify({
+          model: this.model,
+          prompt,
+          images: [image.toString('base64')],
+          stream: false,
+          options: {
+            temperature: 0,
+            num_predict: this.caps.numPredictByTask?.[task] ?? this.caps.numPredict,
+            ...(b.options ?? {}),
+          },
+        }),
+      });
+      if (!response.ok) {
+        const errorText = await response.text();
+        if (LOOP_ERROR_RE.test(errorText)) {
+          logger.info('OCR loop backup looped too', { backup: b.name, durationMs: Date.now() - startTime });
+          continue;
+        }
+        throw new Error(`Ollama returned ${response.status}: ${errorText}`);
+      }
+      const text = ((await response.json()).response || '').trim();
+      const quality = assessOcrOutput(text, { task });
+      if (quality.ok) {
+        logger.info('OCR loop backup succeeded', { backup: b.name, task, textLength: text.length, durationMs: Date.now() - startTime });
+        return { text, confidence: text.length > 0 ? 1.0 : 0 };
+      }
+      if (quality.salvagedText) {
+        logger.info('OCR loop backup kept a verified prefix', { backup: b.name, keptChars: quality.salvagedText.length });
+        return { text: quality.salvagedText, confidence: 1.0, salvaged: true, salvagedFromLength: text.length };
+      }
+      logger.info('OCR loop backup output failed the quality gate', { backup: b.name, reasons: quality.reasons });
+    }
+    logger.warn('OCR loop backups exhausted — page has no OCR text', { model: this.model, task, tried });
+    return { text: '', confidence: 0, rejected: true, rejectionReasons: ['repetition-loop'], rejectedTextLength: 0 };
   }
 
   async terminate(): Promise<void> {

@@ -126,7 +126,9 @@ export class CachedOCREngine implements ITaskOCREngine {
     const cached = this.cache.get(key);
     if (cached) return cached;
     const result = await this.inner.recognizeImage(imageBuffer);
-    this.cache.set(key, result);
+    // A rejected result (quality gate, OCR loop) is not cached, so a re-run of
+    // the page asks the model again instead of replaying the rejection.
+    if (!result.rejected) this.cache.set(key, result);
     return result;
   }
 
@@ -140,7 +142,7 @@ export class CachedOCREngine implements ITaskOCREngine {
     const cached = this.cache.get(key);
     if (cached) return cached;
     const result = await taskEngine.recognizeTask(imageBuffer, task);
-    this.cache.set(key, result);
+    if (!result.rejected) this.cache.set(key, result);
     return result;
   }
 
