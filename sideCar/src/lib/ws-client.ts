@@ -1314,19 +1314,20 @@ async function reportResult(
   result?: unknown,
   error?: string,
 ): Promise<void> {
-  // WS-mode commands send their result inline through the WS frame already;
-  // only HTTP-poll commands need this out-of-band POST.
-  if (m.connectionMode !== 'websocket') {
-    try {
-      const { headers: respHeaders } = await httpPost(
-        `${m.serverUrl}/api/admin/gpu/sidecars/result`,
-        { commandId, result: result || {}, error },
-        m.authToken,
-      );
-      absorbMasterUrlHeader(m, respHeaders, 'result');
-    } catch (err) {
-      log.error(`[${m.serverUrl}] Failed to report result for ${commandId}: ${(err as Error).message}`);
-    }
+  // Only HTTP-delivered commands (heartbeat reply, poll) come here; WS commands
+  // send their result inline in the WS frame. So always POST. This used to skip
+  // the POST when the slot's mode said 'websocket'. A slot can say that while
+  // its commands arrive by HTTP (see fallbackToHttp), and then the master waited
+  // for every result until it timed out: 35 acquire/release failures an hour.
+  try {
+    const { headers: respHeaders } = await httpPost(
+      `${m.serverUrl}/api/admin/gpu/sidecars/result`,
+      { commandId, result: result || {}, error },
+      m.authToken,
+    );
+    absorbMasterUrlHeader(m, respHeaders, 'result');
+  } catch (err) {
+    log.error(`[${m.serverUrl}] Failed to report result for ${commandId}: ${(err as Error).message}`);
   }
 }
 
@@ -1847,13 +1848,32 @@ export function connectMaster(m: MasterConnection): void {
   }
 }
 
+/** True when the slot holds an open WebSocket, or an attempt newer than `epoch`. */
+function wsSupersedes(m: MasterConnection, epoch: number): boolean {
+  return m.wsEpoch !== epoch || (!!m.ws && m.ws.readyState === WebSocket.OPEN);
+}
+
 async function fallbackToHttp(m: MasterConnection): Promise<void> {
+  // The await below is a race. The HTTP heartbeat can take seconds (15 s
+  // timeout), and meanwhile the reconnect can open a WebSocket. Resuming
+  // blindly then ran startHttpHeartbeat(), which clears m.heartbeatTimer: the
+  // WS heartbeat and its dead-socket check. The slot kept saying 'websocket'
+  // with nothing watching the socket; when the master went away the socket
+  // died silently and the slot never reconnected (bug 2026-12-14, fixed only
+  // by a restart). So check before and after the await, and stand down when a
+  // newer attempt owns the slot.
+  const epoch = m.wsEpoch;
+  if (wsSupersedes(m, epoch)) return;
   // No WS on this endpoint any more — drop the claim (see connectMaster).
   m.wsUrl = undefined;
   m.connectionMode = 'http';
   m.connectionStatus = 'Connected via HTTP fallback';
   if (!anyWebSocketConnected()) state.connectionStatus = 'Connected via HTTP fallback';
   await sendHttpHeartbeat(m);
+  if (wsSupersedes(m, epoch)) {
+    log.info(`[${m.serverUrl}] HTTP fallback stood down: a newer WebSocket attempt owns this slot`);
+    return;
+  }
   startHttpHeartbeat(m);
   startUpdateChecks();
   log.info(`[${m.serverUrl}] Running in HTTP gossip mode (heartbeat + poll)`);
