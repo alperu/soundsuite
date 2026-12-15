@@ -84,6 +84,21 @@ WebAssembly) now does first-pass text, embedded images, page counts and the imag
 - The worker file and the package sit outside the Next.js bundle. The Dockerfile copies
   both, and `scripts/pdf-smoke.mjs` runs the real worker (text and render) during the build.
 - Tests: `src/lib/pdfium/__tests__/pdfium-document.test.ts` runs real PDFium on generated PDFs.
+- Production check (2026-12-15, deployed image, the worker plus the parser's fallback rule, six
+  documents that failed or lost text before):
+
+  | Doc | Pages | PDFium pages with text | After pdfjs fallback | PDFium time |
+  |---|---|---|---|---|
+  | A | 8 | 8 | 8 | 0.19 s |
+  | B | 31 | 31 | 31 | 0.26 s |
+  | C | 49 | 49 | 49 | 0.31 s |
+  | D | 20 | 1 | 20 | 0.20 s |
+  | E | 179 | 1 | 179 | 0.44 s |
+  | F | 198 | 1 | 198 | 0.50 s |
+
+  pdfdown read 0 pages of A–C. PDFium reads only page 1 of D–F; the pdfjs fallback is what
+  recovers them, so it must stay until a PDFium fix or a better rule replaces it. Page render
+  worked on all six. The first hour of ingestion on the new image logged 0 "no vectors" errors.
 
 **Step 2 (proposed):** one `PdfEngine` interface (text, chars with boxes, render, images,
 metadata) with PDFium as the main implementation and Poppler as the render fallback. Remove
