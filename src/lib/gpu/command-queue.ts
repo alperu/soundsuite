@@ -167,7 +167,8 @@ export async function reportCommandResult(
       status: error ? 'failed' : 'ok',
     });
     if (error) {
-      waiter.reject(new Error(error));
+      // A sidecar may send a non-string error; never let it read "[object Object]".
+      waiter.reject(new Error(typeof error === 'string' ? error : JSON.stringify(error)));
     } else {
       waiter.resolve(result);
     }

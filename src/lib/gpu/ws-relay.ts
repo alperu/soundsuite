@@ -737,7 +737,11 @@ export function startWsRelay(): WebSocketServer {
           clearTimeout(pending.timer);
           pendingCommands.delete(msg.id);
           if (msg.error) {
-            pending.reject(new SidecarError(msg.error));
+            // A sidecar may send a non-string error; never let it read "[object Object]".
+            const e = msg.error;
+            pending.reject(new SidecarError(
+              typeof e === 'string' ? e : (typeof e?.message === 'string' ? e.message : JSON.stringify(e)),
+            ));
           } else {
             pending.resolve(msg);
           }

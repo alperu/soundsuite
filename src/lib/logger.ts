@@ -39,6 +39,24 @@ export interface LogEntry {
  * - Error details (message, stack trace, error code)
  * - Optional metadata
  */
+/** A `{...}` literal (or Object.create(null)), not an Error, array or class instance. */
+function isPlainObject(v: unknown): v is Record<string, any> {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+/** Text for a thrown value that is not an Error: never "[object Object]". */
+function describeNonError(v: unknown): string {
+  if (typeof v === 'string') return v;
+  if (v && typeof v === 'object') {
+    const msg = (v as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg) return msg;
+    try { return JSON.stringify(v); } catch { /* circular */ }
+  }
+  return String(v);
+}
+
 export class Logger {
   private component: string;
   private minLevel: LogLevel;
@@ -92,6 +110,16 @@ export class Logger {
       return;
     }
 
+    // Many callers write logger.error(msg, { ...details }), with no Error. The
+    // second slot is the error, so the details came out as "Error: [object
+    // Object]" and were lost (bug 2026-12-14: every FleetRouter /acquire and
+    // /release failure). A plain object in the error slot with no metadata is
+    // metadata.
+    if (metadata === undefined && isPlainObject(error)) {
+      metadata = error;
+      error = undefined;
+    }
+
     const entry: LogEntry = {
       timestamp: new Date().toISOString(),
       level,
@@ -110,7 +138,7 @@ export class Logger {
         };
       } else {
         entry.error = {
-          message: String(error),
+          message: describeNonError(error),
         };
       }
     }

@@ -170,4 +170,36 @@ describe('Logger', () => {
       expect(call).toMatch(/\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\]/);
     });
   });
+
+  describe('error() with a details object in the error slot (bug 2026-12-14)', () => {
+    // 16 callers wrote logger.error(msg, { ...details }). The second slot is the
+    // error, so the details printed as "Error: [object Object]" and were lost.
+    it('treats a plain object as metadata, not as the error', () => {
+      const logger = createLogger('T');
+      logger.error('send failed', { agentUrl: 'http://h:1', error: 'timed out after 15000ms' });
+      const lines = consoleErrorSpy.mock.calls.map((c) => c.map((x: unknown) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')).join('\n');
+      expect(lines).not.toContain('[object Object]');
+      expect(consoleErrorSpy.mock.calls[0][1]).toEqual({ agentUrl: 'http://h:1', error: 'timed out after 15000ms' });
+    });
+
+    it('prints a non-Error object error readably when metadata is also given', () => {
+      const logger = createLogger('T');
+      logger.error('send failed', { code: 'E1', reason: 'refused' }, { agentUrl: 'x' });
+      const lines = consoleErrorSpy.mock.calls.map((c) => c.map((x: unknown) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')).join('\n');
+      expect(lines).not.toContain('[object Object]');
+      expect(lines).toContain('refused');
+    });
+
+    it('uses the message of an error-like object', () => {
+      const logger = createLogger('T');
+      logger.error('send failed', { message: 'boom' }, { a: 1 });
+      expect(consoleErrorSpy.mock.calls.some((c) => c.join(' ').includes('boom'))).toBe(true);
+    });
+
+    it('still logs a real Error with its stack', () => {
+      const logger = createLogger('T');
+      logger.error('x', new Error('real'));
+      expect(consoleErrorSpy.mock.calls.some((c) => c.join(' ').includes('real'))).toBe(true);
+    });
+  });
 });
