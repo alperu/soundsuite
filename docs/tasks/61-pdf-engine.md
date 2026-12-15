@@ -98,7 +98,7 @@ WebAssembly) now does first-pass text, embedded images, page counts and the imag
 
   pdfdown read 0 pages of A–C. PDFium reads only page 1 of D–F; the pdfjs fallback is what
   recovers them, so it must stay until a PDFium fix or a better rule replaces it. Page render
-  worked on all six. The first hour of ingestion on the new image logged 0 "no vectors" errors.
+  worked on all six. Ingestion on the new image, from the deploy to this check, logged 0 "no vectors" errors.
 
 **Step 2 (proposed):** one `PdfEngine` interface (text, chars with boxes, render, images,
 metadata) with PDFium as the main implementation and Poppler as the render fallback. Remove
