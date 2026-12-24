@@ -74,6 +74,7 @@ success · References. Nothing here is implemented — these are proposals for r
 | [99](./99-ocr-tolerant-matching.md) | Opt-in match for OCR spacing and hyphens | M | P2 | Labelled, and never a proof of an exact quotation. |
 | [100](./100-search-route-guards.md) | Access check on every search route | XS–S | P1 | Only deep search has it. Read in code; no live request sent. |
 | [101](./101-lock-rr-and-cr-citations.md) | Lock RR and CR citations with tests | S | P0 | **First.** No test covers the formatter. The scan drops "Supp."; a page number can be cited as a line. |
+| [102](./102-rlm-sandbox-cannot-search.md) | The RLM sandbox cannot search | M | P1 | For later. It answers, but it ignores the tools, so it always adds 0 sources. |
 
 > **Table is stale from 41 onward.** Tasks 41–49 exist as files but were never
 > added here; 50 is listed because it was written against this convention. Treat
