@@ -1,4 +1,5 @@
 import { produceStructuredPages } from '../structure-producer';
+import { StructuredChunker } from '../structured-chunker';
 import type { DocparsePageResult } from '../docparse-types';
 import type { ITaskOCREngine, OcrTask, OCRResult } from '../ocr-engine';
 import type { PageText } from '../pdf-parser';
@@ -137,6 +138,81 @@ describe('produceStructuredPages', () => {
     expect(pages[0].blocks![0].text).toBe('');
   });
 
+  // docs/tasks/95-keep-ocr-text.md
+  describe('OCR text against a thin text layer (task 95)', () => {
+    const OCR_TEXT = Array.from({ length: 14 }, (_, i) => `Item ${i}: the tenant returned the garage key in week ${i}.`).join('\n');
+    const PHRASE = 'returned the garage key in week 7';
+    const STAMP = { type: 'paragraph' as const, text: 'Received 01/02/2030 front desk', bbox: [400, 20, 560, 40] as [number, number, number, number], order: 0 };
+    const FOOTER = { type: 'page_footer' as const, text: 'Copy 000123', bbox: [400, 760, 560, 780] as [number, number, number, number], order: 1 };
+    const SCAN = { type: 'figure' as const, text: '', bbox: [0, 0, 612, 792] as [number, number, number, number], order: 2 };
+    const run = async (p: PageText, blocks: DocparsePageResult['blocks'], figureOcr: string) => {
+      const counters = await produceStructuredPages({
+        filePath: '/x.pdf', pages: [p], ocrThreshold: 50, ocrEngine: new FakeEngine(figureOcr),
+        cropFn: fakeCrop().fn as any, extractFn: fakeExtract({ 1: blocks.map(b => ({ ...b })) }),
+      });
+      const chunks = await new StructuredChunker({} as never).chunkPages([p], 'd', 'c');
+      return { counters, text: chunks.map(c => c.text).join('\n') };
+    };
+    const count = (text: string, phrase: string) => text.split(phrase).length - 1;
+
+    it('keeps the OCR text when the figure OCR is empty, and keeps the stamp', async () => {
+      const p = { ...page(1, OCR_TEXT.length, OCR_TEXT), textFromOcr: true };
+      const { counters, text } = await run(p, [STAMP, FOOTER, SCAN], '');
+      expect(count(text, PHRASE)).toBe(1);
+      expect(count(text, 'Received 01/02/2030')).toBe(1);
+      expect(text).not.toContain('Copy 000123');
+      expect(p.blocks!.some(b => b.type === 'page_footer')).toBe(true);
+      expect(new Set(p.blocks!.map(b => b.order)).size).toBe(p.blocks!.length);
+      expect(counters.ocrTextKeptPages).toBe(1);
+    });
+
+    it('does not index the same words twice when the figure OCR gives a small part', async () => {
+      const p = { ...page(1, OCR_TEXT.length, OCR_TEXT), textFromOcr: true };
+      const { text } = await run(p, [STAMP, SCAN], OCR_TEXT.split('\n').slice(6, 9).join('\n'));
+      expect(count(text, PHRASE)).toBe(1);
+    });
+
+    it('keeps a block that has one word the OCR text does not have', async () => {
+      const p = { ...page(1, OCR_TEXT.length, OCR_TEXT), textFromOcr: true };
+      const almostCopy = { ...STAMP, text: 'the tenant returned the garage key in week 7 to Marlowe' };
+      const { text } = await run(p, [almostCopy, SCAN], '');
+      expect(text).toContain('to Marlowe');
+    });
+
+    it('keeps header text that only the page fallback indexed', async () => {
+      const p = { ...page(1, OCR_TEXT.length, OCR_TEXT), textFromOcr: true };
+      const { text } = await run(p, [FOOTER, SCAN], '');
+      expect(count(text, PHRASE)).toBe(1);
+      expect(text).toContain('Copy 000123');
+    });
+
+    it('uses the blocks when the figure OCR works', async () => {
+      const p = { ...page(1, OCR_TEXT.length, OCR_TEXT), textFromOcr: true };
+      const { counters, text } = await run(p, [STAMP, SCAN], OCR_TEXT);
+      expect(count(text, PHRASE)).toBe(1);
+      expect(p.blocks!.map(b => b.type)).toEqual(['paragraph', 'figure']);
+      expect(counters.ocrTextKeptPages).toBeUndefined();
+    });
+
+    it('counts figure text that only the page fallback indexes', async () => {
+      // Mostly digits, so it is no figure chunk. It is the only text, so the
+      // chunker's page fallback indexes all of it.
+      const ledger = Array.from({ length: 30 }, (_, i) => `${1000 + i} 01/02/2030 ${i}45.${i}0 9${i}1.00 fee`).join('\n');
+      const ocr = 'Ledger page with a list of fees and amounts for the garage and the two storage rooms.';
+      const p = { ...page(1, ocr.length, ocr), textFromOcr: true };
+      const { counters, text } = await run(p, [SCAN], ledger);
+      for (const line of ledger.split('\n')) expect(text).toContain(line);
+      expect(counters.ocrTextKeptPages).toBeUndefined();
+    });
+
+    it('never touches a page whose text is not from OCR', async () => {
+      const p = page(1, OCR_TEXT.length, OCR_TEXT);
+      const { counters } = await run(p, [STAMP, FOOTER, SCAN], '');
+      expect(p.blocks).toEqual([STAMP, FOOTER, SCAN]);
+      expect(counters.ocrTextKeptPages).toBeUndefined();
+    });
+  });
+
   describe('transcriptDoc route (PLAN-rr-structure item 6)', () => {
     const rrPage = (pageNumber: number, rrLines: PageText['rrLines']): PageText => ({
       pageNumber,
@@ -144,6 +220,21 @@ describe('produceStructuredPages', () => {
       textDensity: 500,
       rrLines,
       pageHeight: 792,
+    });
+
+    it('keeps the RR blocks and the text of a page whose text came from OCR (task 95)', async () => {
+      const lines = [{ lineNumber: 1, text: 'THE COURT: Be seated.', x0: 72, x1: 540, y: 720, height: 12 }];
+      const run = async (textFromOcr: boolean) => {
+        const p = { ...rrPage(1, lines), text: '1  THE COURT: Be seated.\n'.repeat(40), textFromOcr };
+        const counters = await produceStructuredPages({
+          filePath: '/x.pdf', pages: [p], ocrThreshold: 50, ocrEngine: null, transcriptDoc: true, extractFn: fakeExtract({}),
+        });
+        return { blocks: p.blocks, text: p.text, structureOnly: p.structureOnly, counters };
+      };
+      const fromOcr = await run(true);
+      expect(fromOcr).toEqual(await run(false));
+      expect(fromOcr.structureOnly).toBe(true);
+      expect(fromOcr.blocks![0].lines![0].lineNumber).toBe(1);
     });
 
     it('builds RR blocks, flags ALL pages structureOnly, and never runs the extractor', async () => {

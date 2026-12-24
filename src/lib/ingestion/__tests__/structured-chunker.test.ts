@@ -1,4 +1,4 @@
-import { StructuredChunker, truncateMiddle } from '../structured-chunker';
+import { StructuredChunker, splitLongText, truncateMiddle } from '../structured-chunker';
 import type { Chunk, Exhibit, ITextChunker, PageText, SacContext } from '../text-chunker';
 import type { DocparseBlock } from '../docparse-types';
 
@@ -149,6 +149,82 @@ describe('StructuredChunker', () => {
     const chunks = await chunker.chunkPages([page(1, [t])], 'd', 'c', SAC);
     const table = chunks.find(c => c.metadata.blockType === 'table')!;
     expect(table.metadata.tableMarkdown).toContain('| A | B |');
+  });
+
+  // docs/tasks/93-chunker-drops-page-text.md
+  describe('no page text is dropped (task 93)', () => {
+    const chunk = (blocks: DocparseBlock[]) =>
+      new StructuredChunker(new FakeInner()).chunkPages([page(1, blocks)], 'd', 'c', SAC);
+    const SAC_PREFIX = '[Case: In re Doe | Filing: motion]\n\n';
+
+    it('adds a heading that another heading follows to the next chunk', async () => {
+      const chunks = await chunk([
+        block('heading', 'ARGUMENT', 0),
+        block('heading', 'A. The notice was late', 1),
+        block('paragraph', 'The notice came after the deadline.', 2),
+      ]);
+      expect(chunks.map(c => c.text)).toEqual([
+        SAC_PREFIX + 'ARGUMENT\nA. The notice was late\nThe notice came after the deadline.',
+      ]);
+      expect(chunks[0].metadata.headingPath).toBe('A. The notice was late');
+      expect(chunks[0].metadata.blockOrders).toEqual([2]);
+    });
+
+    it('adds the unused heading once, and moves no split point', async () => {
+      const long = 'A sentence about the notice. '.repeat(80).trim();
+      const before = await chunk([block('heading', 'B. Second', 1), block('paragraph', long, 2)]);
+      const after = await chunk([
+        block('heading', 'A. First', 0), block('heading', 'B. Second', 1), block('paragraph', long, 2),
+      ]);
+      expect(before.length).toBeGreaterThan(1);
+      expect(after.map(c => c.text.replace('A. First\n', ''))).toEqual(before.map(c => c.text));
+      expect(after.filter(c => c.text.includes('A. First'))).toHaveLength(1);
+    });
+
+    it('writes a last heading as its own heading chunk', async () => {
+      const chunks = await chunk([
+        block('paragraph', 'The notice came after the deadline.', 0),
+        block('heading', 'PRAYER', 1),
+      ]);
+      expect(chunks.map(c => c.text)).toEqual([
+        SAC_PREFIX + 'The notice came after the deadline.',
+        SAC_PREFIX + 'PRAYER',
+      ]);
+      expect(chunks[1].metadata.blockType).toBe('heading');
+      expect(chunks[1].metadata.blockOrders).toEqual([1]);
+      expect(chunks[1].metadata.pageNumber).toBe(1);
+    });
+
+    it('writes a long run of headings as heading chunks, not in front of the paragraph', async () => {
+      const run = Array.from({ length: 60 }, (_, i) => block('heading', `Contents entry number ${i} of the brief`, i));
+      const chunks = await chunk([...run, block('paragraph', 'Body text.', 60)]);
+      const all = chunks.map(c => c.text).join('\n');
+      for (const h of run) expect(all).toContain(h.text);
+      expect(chunks[chunks.length - 1].text).toBe(SAC_PREFIX + run[59].text + '\nBody text.');
+      expect(chunks.slice(0, -1).every(c => c.metadata.blockType === 'heading')).toBe(true);
+      for (const c of chunks) expect(c.text.length).toBeLessThanOrEqual(1000);
+    });
+
+    it('splits a long figure and keeps its middle', async () => {
+      const lines = Array.from({ length: 70 }, (_, i) => `Message ${i} says that the keys were left at the desk.`);
+      const text = lines.join('\n'); // about 3,600 characters
+      const chunks = await chunk([block('figure', text, 0)]);
+      expect(chunks.length).toBeGreaterThan(1);
+      const all = chunks.map(c => c.text).join('\n');
+      for (const l of lines) expect(all).toContain(l);
+      for (const c of chunks) {
+        expect(c.text.startsWith(SAC_PREFIX + 'Figure: ')).toBe(true);
+        expect(c.metadata.blockType).toBe('figure');
+        expect(c.metadata.blockOrders).toEqual([0]);
+      }
+    });
+
+    it('splitLongText cuts at a line break, then a space, then anywhere, and drops no text', () => {
+      expect(splitLongText('short', 10)).toEqual(['short']);
+      expect(splitLongText('one two\nthree', 10)).toEqual(['one two', 'three']);
+      expect(splitLongText('one two three', 10)).toEqual(['one two', 'three']);
+      expect(splitLongText('x'.repeat(25), 10)).toEqual(['x'.repeat(10), 'x'.repeat(10), 'x'.repeat(5)]);
+    });
   });
 
   it('truncateMiddle keeps both ends on word boundaries', () => {

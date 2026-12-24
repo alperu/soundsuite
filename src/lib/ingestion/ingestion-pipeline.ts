@@ -9,7 +9,8 @@
  */
 
 import { PDFParser, PageText } from './pdf-parser';
-import { IOCREngine, OCREngine, CachedOCREngine } from './ocr-engine';
+import { IOCREngine, OCREngine, CachedOCREngine, OCRResult } from './ocr-engine';
+import { countOutcomes, exhibitImagePages, outcomeOf, type OcrOutcome, type OcrOutcomeCounts } from './ocr-outcome';
 import { ITextChunker, Chunk, SacContext } from './text-chunker';
 import { EmbeddingProvider, EmbeddedChunk } from './embedding-provider';
 import { DocumentSummarizer } from './document-summarizer';
@@ -29,6 +30,7 @@ import { READINESS_MODEL_VERSION } from './readiness/types';
 import { extractAnnotationsForDocument, PageAnnotation, buildAnnotationMarkers } from './annotation-extractor';
 import { detectTranscriptLines } from '../citations/line-number-detector';
 import { detectDraftStatus, recordStatusFromTags, type RecordStatus } from './draft-detector';
+import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -68,6 +70,9 @@ export interface FilingDetectionResult {
   source: 'regex' | 'semantic' | 'cache';
 }
 
+/** Shorter page OCR text is not indexed: a logo, a stamp or a page number. */
+const MIN_OCR_TEXT_LENGTH = 100;
+
 /**
  * Result from document ingestion
  */
@@ -77,6 +82,11 @@ export interface IngestionResult {
   exhibitCount?: number;
   chunkCount?: number;
   ocrFallbackPages?: number;
+  /**
+   * What OCR did, as counts: `pages` for the page OCR step, `exhibits` for the
+   * exhibit images. Absent when neither ran. Not stored (task 97).
+   */
+  ocrOutcomes?: { pages: OcrOutcomeCounts; exhibits: OcrOutcomeCounts };
   filingDetection?: FilingDetectionResult;
   /** Draft-detector outcome persisted to Document.tags.recordStatus. */
   recordStatus?: RecordStatus;
@@ -855,7 +865,7 @@ export class IngestionPipeline {
       // Stage: exhibit-extraction (poppler-driven — targeted extraction + OCR)
       await this.publishProgress(documentId, 'exhibit-extraction', 'Extracting exhibits...', 35);
       let exhibitHb = this.startHeartbeat(documentId, 'exhibit-extraction', 'Extracting exhibits...', 35);
-      let exhibitResult: { exhibits: ExhibitMetadata[]; totalCount: number; ocrFailedCount: number };
+      let exhibitResult: { exhibits: ExhibitMetadata[]; totalCount: number; ocrFailedCount: number; ocrRejectedCount?: number };
       try {
         exhibitResult = await this.runStage('exhibit-extraction', documentId, stageTimings, () =>
           this.extractExhibits(filePath, caseId, documentId, exhibitBoundaries, (processed, total) => {
@@ -890,7 +900,8 @@ export class IngestionPipeline {
         ).catch(() => {});
       }
 
-      // Build set of pages handled by exhibit extraction for OCR fallback skip.
+      // Pages the exhibit extractor looks at. Page OCR skips the ones where it
+      // returned text.
       // Includes both exhibit boundary pages AND motion section pages,
       // since buildInterestingPages() in the exhibit extractor processes both.
       const exhibitPageSet = new Set<number>();
@@ -910,6 +921,7 @@ export class IngestionPipeline {
       await this.publishProgress(documentId, 'ocr-fallback', 'Checking for OCR pages...', 50);
       let ocrHb = this.startHeartbeat(documentId, 'ocr-fallback', 'Checking for OCR pages...', 50);
       let ocrFallbackCount: number;
+      const pageOutcomes = new Map<number, OcrOutcome>();
       try {
         // Durable glyph fix: pages whose EXTRACTED text is CID-garbled
         // (plausible-looking junk, usually dense enough to dodge the
@@ -943,10 +955,24 @@ export class IngestionPipeline {
           });
         }
         ocrFallbackCount = await this.runStage('ocr-fallback', documentId, stageTimings, () =>
-          this.applyOcrFallback(pages, filePath, documentId, ocrHb, exhibitPageSet, glyphSet)
+          this.applyOcrFallback(pages, filePath, documentId, ocrHb, { pages: exhibitPageSet, results: exhibitResult.exhibits }, glyphSet, pageOutcomes)
         );
       } finally {
         clearInterval(ocrHb);
+      }
+
+      const ocrOutcomes = {
+        pages: countOutcomes(pageOutcomes.values()),
+        exhibits: countOutcomes(exhibitResult.exhibits.flatMap((e) => e.ocrOutcome ?? [])),
+      };
+      const hasOcrOutcomes = pageOutcomes.size > 0 || Object.keys(ocrOutcomes.exhibits).length > 0;
+      if (hasOcrOutcomes) {
+        this.logger.info('OCR outcomes', {
+          documentId,
+          ...ocrOutcomes,
+          // Page numbers, reasons and lengths. No text.
+          pagesNotOk: [...pageOutcomes].filter(([, o]) => o.outcome !== 'ok').map(([pageNumber, o]) => ({ pageNumber, ...o })),
+        });
       }
 
       // Update exhibit count
@@ -1459,6 +1485,7 @@ export class IngestionPipeline {
         exhibitCount,
         chunkCount: embeddedChunks.length,
         ocrFallbackPages: ocrFallbackCount,
+        ...(hasOcrOutcomes ? { ocrOutcomes } : {}),
         filingDetection,
         stageTimings,
       };
@@ -1589,6 +1616,7 @@ export class IngestionPipeline {
               text: data.text,
               textDensity: data.textDensity,
               renderFailed: false,
+              textFromOcr: data.source === 'ocr',
             }));
         }
       }
@@ -1638,6 +1666,7 @@ export class IngestionPipeline {
               text: data.text,
               textDensity: data.textDensity,
               renderFailed: false,
+              textFromOcr: data.source === 'ocr',
             }));
         }
       }
@@ -1704,23 +1733,30 @@ export class IngestionPipeline {
    * Simplified flow (post-refactor):
    *   1. Identify candidate pages (low density or render-failed)
    *   2. Restore any previously-OCR'd pages from PageCache (crash resume)
-   *   3. For remaining pages: extract best candidate image → preprocess via sharp → OCR
-   *   4. Strict error handling: any single page OCR failure fails the entire document
+   *   3. For remaining pages: extract best candidate image → preprocess via sharp → OCR.
+   *      If OCR of the image is empty or rejected, OCR a full-page render once.
+   *   4. Strict error handling: any single page OCR failure fails the entire document,
+   *      except on a page the exhibit extractor already looked at
    *
    * @param pages - Mutable array of PageText objects (updated in place)
    * @param filePath - Path to the PDF file (for rendering)
+   * @param exhibit - The pages the exhibit extractor looks at, and what it returned
+   * @param outcomes - Filled with one outcome for each page that needed OCR
    * @returns Number of pages where OCR fallback was applied
    */
-  private async applyOcrFallback(pages: PageText[], filePath: string, documentId?: string, heartbeat?: NodeJS.Timeout, exhibitPageSet?: Set<number>, glyphPages?: Set<number>): Promise<number> {
+  private async applyOcrFallback(pages: PageText[], filePath: string, documentId?: string, heartbeat?: NodeJS.Timeout, exhibit?: { pages: Set<number>; results: ExhibitMetadata[] }, glyphPages?: Set<number>, outcomes: Map<number, OcrOutcome> = new Map()): Promise<number> {
+    const exhibitImages = exhibit ? exhibitImagePages(exhibit.results) : undefined;
+
     let exhibitSkipCount = 0;
     const allPagesToOcr = pages.filter((p) => {
       const isGlyph = glyphPages?.has(p.pageNumber) ?? false;
       if (!(p.renderFailed || p.textDensity < this.config.ocrThreshold! || isGlyph)) return false;
-      // Skip pages already handled by exhibit extraction — EXCEPT glyph
+      // Skip pages where exhibit extraction returned text — EXCEPT glyph
       // pages: exhibit extraction stores exhibit chunks separately and
       // never repairs the page's garbled body text.
-      if (!isGlyph && exhibitPageSet?.has(p.pageNumber)) {
+      if (!isGlyph && exhibit?.pages.has(p.pageNumber) && exhibitImages?.withText.has(p.pageNumber)) {
         exhibitSkipCount++;
+        outcomes.set(p.pageNumber, { outcome: 'skipped', reasons: ['exhibit-text'], textLength: 0 });
         return false;
       }
       return true;
@@ -1747,6 +1783,7 @@ export class IngestionPipeline {
             page.text = data.text;
             page.textDensity = data.textDensity;
             page.renderFailed = false;
+            page.textFromOcr = true;
           }
         }
       }
@@ -1754,6 +1791,10 @@ export class IngestionPipeline {
       if (resumedCount > 0) {
         this.logger.info(`Resuming OCR from PageCache: ${resumedCount}/${allPagesToOcr.length} pages already completed`, { documentId });
       }
+    }
+
+    for (const p of allPagesToOcr) {
+      if (completedOcrSet.has(p.pageNumber)) outcomes.set(p.pageNumber, { outcome: 'ok', reasons: ['resumed'], textLength: p.text.trim().length });
     }
 
     // Filter out already-completed pages
@@ -1782,6 +1823,8 @@ export class IngestionPipeline {
     interface PreparedPage {
       page: PageText;
       buffer: Buffer;
+      /** The buffer is an image from the page, not a render of the whole page. */
+      fromImage: boolean;
       originalSizeKB: number;
       optimizedSizeKB: number;
     }
@@ -1817,31 +1860,26 @@ export class IngestionPipeline {
       // with no usable embedded image fall back to a full-page render too
       // (previously they were skipped outright, which is how image-less
       // scanned/vector pages ended up permanently invisible to search).
+      // Pages whose image the exhibit extractor already tried without a result
+      // go straight to the render too: a second call would give the same.
       let sourceBuffer: Buffer | null = null;
-      if (!isGlyphPage) {
+      if (!isGlyphPage && !exhibitImages?.triedWithoutText.has(page.pageNumber)) {
         const hasImages = await this.pdfParser.pageHasImages(filePath, page.pageNumber);
         if (hasImages) {
           const candidate = await this.pdfParser.getOcrCandidateImage(filePath, page.pageNumber);
           if (candidate) sourceBuffer = candidate.buffer;
         }
       }
+      const fromImage = sourceBuffer !== null;
       if (!sourceBuffer) {
-        try {
-          const { renderPage } = await import('@/lib/pdf-page-renderer');
-          const { withSemaphore } = await import('@/lib/render-semaphore');
-          const rendered = await withSemaphore(() => renderPage(filePath, page.pageNumber, 2.0));
-          if (!rendered.placeholder) {
-            sourceBuffer = rendered.buffer;
-            this.logger.info(`Page ${page.pageNumber}: using full-page render for OCR${isGlyphPage ? ' (garbled text layer)' : ' (no embedded image)'}`);
-          }
-        } catch (renderErr) {
-          this.logger.warn(`Page ${page.pageNumber}: full-page render failed`, {
-            error: renderErr instanceof Error ? renderErr.message : String(renderErr),
-          });
+        sourceBuffer = await this.renderPageForOcr(filePath, page.pageNumber);
+        if (sourceBuffer) {
+          this.logger.info(`Page ${page.pageNumber}: using full-page render for OCR${isGlyphPage ? ' (garbled text layer)' : ' (no usable embedded image)'}`);
         }
       }
       if (!sourceBuffer) {
         skippedCount++;
+        outcomes.set(page.pageNumber, { outcome: 'skipped', reasons: ['no-image'], textLength: 0 });
         this.logger.info(`No OCR input obtainable for page ${page.pageNumber}, skipping`, {
           pageNumber: page.pageNumber,
           textDensity: page.textDensity,
@@ -1861,7 +1899,7 @@ export class IngestionPipeline {
         sizeDelta: `${optimizedSizeKB >= originalSizeKB ? '+' : ''}${optimizedSizeKB - originalSizeKB}KB`,
       });
 
-      preparedPages.push({ page, buffer: preprocessedBuffer, originalSizeKB, optimizedSizeKB });
+      preparedPages.push({ page, buffer: preprocessedBuffer, fromImage, originalSizeKB, optimizedSizeKB });
 
       // Yield to event loop every 10 pages to prevent blocking
       if (i % 10 === 9) {
@@ -1884,6 +1922,20 @@ export class IngestionPipeline {
     const { default: PQueue } = await import('p-queue');
     const queue = new PQueue({ concurrency: effectiveConcurrency });
     const pageErrors: { pageNumber: number; error: Error }[] = [];
+
+    // Pages can share one image, such as a page background. Send it once. The OCR
+    // cache does not hold a rejected result. After an error the next page asks again.
+    const sharedCalls = new Map<string, Promise<OCRResult>>();
+    const recognizeShared = (worker: IOCREngine, buffer: Buffer): Promise<OCRResult> => {
+      const key = createHash('sha256').update(buffer).digest('hex');
+      let call = sharedCalls.get(key);
+      if (!call) {
+        call = worker.recognizeImage(buffer);
+        sharedCalls.set(key, call);
+        call.catch(() => sharedCalls.delete(key));
+      }
+      return call;
+    };
 
     if (documentId) {
       const detail = `OCR: 0/${preparedPages.length} pages`;
@@ -1920,15 +1972,28 @@ export class IngestionPipeline {
         }
 
         try {
-          const ocrResult = await worker.recognizeImage(prepared.buffer);
+          let ocrResult = await (prepared.fromImage ? recognizeShared(worker, prepared.buffer) : worker.recognizeImage(prepared.buffer));
+          let outcome = outcomeOf(ocrResult, MIN_OCR_TEXT_LENGTH);
+
+          // The image gave no text. The rest of the page may: draw it, once.
+          if (prepared.fromImage && (outcome.outcome === 'empty' || outcome.outcome === 'rejected')) {
+            const retry = await this.ocrFullPage(filePath, prepared.page.pageNumber, worker);
+            if (retry?.text?.trim()) {
+              ocrResult = retry;
+              outcome = outcomeOf(retry, MIN_OCR_TEXT_LENGTH);
+              outcome.reasons = [...(outcome.reasons ?? []), 'full-page-retry'];
+            }
+          }
+          outcomes.set(prepared.page.pageNumber, outcome);
 
           const trimmedText = ocrResult.text?.trim() || '';
 
-          if (trimmedText.length >= 100) {
+          if (trimmedText.length >= MIN_OCR_TEXT_LENGTH) {
             // Meaningful OCR text — update page and cache
             prepared.page.text = ocrResult.text;
             prepared.page.textDensity = ocrResult.text.length;
             prepared.page.renderFailed = false;
+            prepared.page.textFromOcr = true;
             ocrCount++;
             this.logger.info(`OCR succeeded for page ${prepared.page.pageNumber}`, {
               pageNumber: prepared.page.pageNumber,
@@ -1952,6 +2017,7 @@ export class IngestionPipeline {
             this.logger.warn(`OCR produced no text for page ${prepared.page.pageNumber}`, {
               pageNumber: prepared.page.pageNumber,
               confidence: ocrResult.confidence,
+              ...outcome,
             });
           }
         } catch (ocrError) {
@@ -1959,7 +2025,12 @@ export class IngestionPipeline {
           this.logger.error(`OCR failed for page ${prepared.page.pageNumber}`, ocrError, {
             pageNumber: prepared.page.pageNumber,
           });
-          pageErrors.push({ pageNumber: prepared.page.pageNumber, error: err });
+          outcomes.set(prepared.page.pageNumber, { outcome: 'failed', textLength: 0 });
+          // The exhibit extractor does not fail a document when OCR fails on a
+          // page, and page OCR did not run on its pages before task 94.
+          if (!exhibit?.pages.has(prepared.page.pageNumber) || glyphPages?.has(prepared.page.pageNumber)) {
+            pageErrors.push({ pageNumber: prepared.page.pageNumber, error: err });
+          }
         }
       });
     }
@@ -1988,6 +2059,35 @@ export class IngestionPipeline {
       totalPages: totalOcrPages,
     });
     return ocrCount;
+  }
+
+  /** The whole page as an image, or null when the page cannot be drawn. */
+  private async renderPageForOcr(filePath: string, pageNumber: number): Promise<Buffer | null> {
+    try {
+      const { renderPage } = await import('@/lib/pdf-page-renderer');
+      const { withSemaphore } = await import('@/lib/render-semaphore');
+      const rendered = await withSemaphore(() => renderPage(filePath, pageNumber, 2.0));
+      return rendered.placeholder ? null : rendered.buffer;
+    } catch (renderErr) {
+      this.logger.warn(`Page ${pageNumber}: full-page render failed`, {
+        error: renderErr instanceof Error ? renderErr.message : String(renderErr),
+      });
+      return null;
+    }
+  }
+
+  /** A second try, so an error here never fails the document. */
+  private async ocrFullPage(filePath: string, pageNumber: number, worker: IOCREngine): Promise<OCRResult | null> {
+    const rendered = await this.renderPageForOcr(filePath, pageNumber);
+    if (!rendered) return null;
+    try {
+      return await worker.recognizeImage(await preprocessImage(rendered, this.config.preprocessSettings));
+    } catch (error) {
+      this.logger.warn(`Page ${pageNumber}: OCR of the full-page render failed`, {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
   }
 
   /**
@@ -2160,7 +2260,7 @@ export class IngestionPipeline {
       ocrConcurrency?: number;
       preprocessConcurrency?: number;
     },
-  ): Promise<{ exhibits: ExhibitMetadata[]; totalCount: number; ocrFailedCount: number }> {
+  ): Promise<{ exhibits: ExhibitMetadata[]; totalCount: number; ocrFailedCount: number; ocrRejectedCount?: number }> {
     return await this.exhibitExtractor.extractExhibits(filePath, caseId, documentId, boundaries, onProgress, options);
   }
 
