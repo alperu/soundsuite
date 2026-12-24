@@ -10,7 +10,7 @@
  * Two views:
  *  1. "Suggestions"  — checkbox list per filing/field with diff + confidence.
  *                      "Apply N accepted" POSTs `{dryRun:false, accept:[...]}`.
- *  2. "Recent fills" — secondary view listing ActionLog entries with
+ *  2. "Recent changes" — secondary view listing ActionLog entries with
  *                      logType='tag-fill', most recent 50, scoped by caseId.
  *                      Each entry has a "Revert" button → POST .../revert.
  *
@@ -225,6 +225,12 @@ export function TagFillReviewPanel({
 
   const totalRows = suggestions.length;
   const filingCount = grouped.length;
+  const selectedCount = useMemo(
+    () => suggestions.filter((s) => accepted.has(rowKey(s))).length,
+    [suggestions, accepted],
+  );
+  const allSelected = totalRows > 0 && selectedCount === totalRows;
+  const someSelected = selectedCount > 0 && !allSelected;
 
   const toggleRow = useCallback((key: string) => {
     setAccepted((prev) => {
@@ -489,82 +495,101 @@ export function TagFillReviewPanel({
           </button>
         </div>
 
-        {/* View toggle + bulk actions */}
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setView('suggestions')}
-            className={`h-7 px-2 text-xs rounded transition-colors ${
-              view === 'suggestions'
-                ? 'bg-gray-800 text-white'
-                : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-            }`}
+        {/* View toggle */}
+        <div className="mt-2 flex items-center gap-2">
+          <div
+            role="group"
+            aria-label="Panel view"
+            className="inline-flex shrink-0 rounded bg-gray-100 p-0.5"
           >
-            Suggestions
-          </button>
-          <button
-            type="button"
-            onClick={() => setView('recent')}
-            className={`h-7 px-2 text-xs rounded transition-colors ${
-              view === 'recent'
-                ? 'bg-gray-800 text-white'
-                : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-            }`}
-            title="Open the recent applied tag-fills view to revert changes."
-          >
-            Recent tag-fill changes
-          </button>
-
-          {view === 'suggestions' && totalRows > 0 && (
-            <>
-              <span className="ml-auto" />
-              <button
-                type="button"
-                onClick={acceptHighConfidence}
-                title="Select only high-confidence rows"
-                className="h-7 px-2 text-xs text-gray-700 rounded border border-gray-200 hover:bg-gray-50 transition-colors"
-              >
-                Select high
-              </button>
-              <button
-                type="button"
-                onClick={acceptAll}
-                title="Select every row"
-                className="h-7 px-2 text-xs text-gray-700 rounded border border-gray-200 hover:bg-gray-50 transition-colors"
-              >
-                Select all
-              </button>
-              <button
-                type="button"
-                onClick={clearAcceptance}
-                title="Deselect every checked row (does not dismiss the panel)"
-                className="h-7 px-2 text-xs text-gray-700 rounded border border-gray-200 hover:bg-gray-50 transition-colors"
-              >
-                Deselect all
-              </button>
-              {onDeleteSuggestions && (
-                <button
-                  type="button"
-                  onClick={deleteSelected}
-                  disabled={accepted.size === 0}
-                  title="Remove every checked suggestion from this batch (the panel stays open). The batch is also re-saved so re-opening won't bring them back."
-                  className="h-7 px-2 text-xs text-red-700 rounded border border-red-200 hover:bg-red-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                >
-                  Delete {accepted.size > 0 ? `${accepted.size} ` : ''}selected
-                </button>
-              )}
-            </>
+            <button
+              type="button"
+              onClick={() => setView('suggestions')}
+              aria-pressed={view === 'suggestions'}
+              className={`h-6 px-2.5 text-xs rounded whitespace-nowrap transition-colors ${
+                view === 'suggestions'
+                  ? 'bg-gray-800 text-white'
+                  : 'text-gray-600 hover:bg-gray-200'
+              }`}
+            >
+              Suggestions
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('recent')}
+              aria-pressed={view === 'recent'}
+              className={`h-6 px-2.5 text-xs rounded whitespace-nowrap transition-colors ${
+                view === 'recent'
+                  ? 'bg-gray-800 text-white'
+                  : 'text-gray-600 hover:bg-gray-200'
+              }`}
+              title="Open the recent applied tag-fills view to revert changes."
+            >
+              Recent changes
+            </button>
+          </div>
+          {typeof scanned === 'number' && view === 'suggestions' && (
+            <span className="ml-auto min-w-0 truncate text-[11px] text-gray-500">
+              Scanned {scanned} filing{scanned === 1 ? '' : 's'}
+            </span>
           )}
         </div>
+
+        {/* Selection controls (left) + delete (right) */}
+        {view === 'suggestions' && totalRows > 0 && (
+          <div className="mt-2 flex items-center gap-2">
+            <label
+              className="flex min-w-0 items-center gap-1.5 text-xs text-gray-700 cursor-pointer"
+              title={
+                allSelected
+                  ? 'Deselect every checked row (does not dismiss the panel)'
+                  : 'Select every row'
+              }
+            >
+              <input
+                type="checkbox"
+                // `indeterminate` is a DOM property with no React prop. The inline
+                // ref runs on every render, so it survives a switch of views.
+                ref={(el) => {
+                  if (el) el.indeterminate = someSelected;
+                }}
+                checked={allSelected}
+                onChange={allSelected ? clearAcceptance : acceptAll}
+                aria-label={`Select all suggestions, ${selectedCount} of ${totalRows} selected`}
+                className="h-3.5 w-3.5 shrink-0 rounded text-indigo-600"
+              />
+              {/* The word goes on a narrow panel so the count is never cut. */}
+              <span className="whitespace-nowrap">
+                {selectedCount} of {totalRows}
+                <span className="max-[400px]:hidden"> selected</span>
+              </span>
+            </label>
+            <button
+              type="button"
+              onClick={acceptHighConfidence}
+              title="Select only high-confidence rows"
+              className="h-7 shrink-0 px-2 text-xs text-gray-700 whitespace-nowrap rounded border border-gray-200 hover:bg-gray-50 transition-colors"
+            >
+              High confidence only
+            </button>
+            {onDeleteSuggestions && (
+              <button
+                type="button"
+                onClick={deleteSelected}
+                disabled={selectedCount === 0}
+                aria-label="Delete selected suggestions"
+                title="Remove every checked suggestion from this batch (the panel stays open). The batch is also re-saved so re-opening won't bring them back."
+                className="ml-auto h-7 shrink-0 px-2 text-xs text-red-700 rounded border border-red-200 hover:bg-red-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              >
+                Delete
+              </button>
+            )}
+          </div>
+        )}
 
         {note && view === 'suggestions' && (
           <p className="mt-2 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1">
             {note}
-          </p>
-        )}
-        {typeof scanned === 'number' && view === 'suggestions' && (
-          <p className="mt-1 text-[11px] text-gray-500">
-            Scanned {scanned} filing{scanned === 1 ? '' : 's'}.
           </p>
         )}
       </div>
@@ -606,18 +631,15 @@ export function TagFillReviewPanel({
       {/* Footer */}
       {view === 'suggestions' && (
         <div className="border-t border-gray-200 px-4 py-3 flex items-center gap-2">
-          <span className="text-xs text-gray-600">
-            {accepted.size} selected
-          </span>
           {applyError && (
             <span
-              className="text-[11px] text-red-700 truncate"
+              className="min-w-0 text-[11px] text-red-700 truncate"
               title={applyError}
             >
               {applyError}
             </span>
           )}
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex shrink-0 items-center gap-2">
             <button
               type="button"
               onClick={onClose}
