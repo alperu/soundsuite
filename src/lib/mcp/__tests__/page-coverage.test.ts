@@ -70,6 +70,13 @@ describe('page figures', () => {
       .toEqual({ pagesTotal: 2, pagesWithChunk: 1, pagesNoText: 1, pagesUnexplained: 0 });
   });
 
+  it('reads the table once for calls made at the same time', async () => {
+    const db = database();
+    const context = real.context({ database: db as any });
+    await Promise.all([getPageFigures(context, {}), getPageFigures(context, {}), getPageFigures(context, {})]);
+    expect(db.document.findMany).toHaveBeenCalledTimes(1);
+  });
+
   it('names the documents that have no page count', async () => {
     expect((await getPageFigures(ctx(), { caseIds: ['case-2'] })).pages)
       .toEqual({ pagesTotal: 3, pagesWithChunk: 3, pagesNoText: 0, pagesUnexplained: 0, documentsWithoutPageCount: 1 });

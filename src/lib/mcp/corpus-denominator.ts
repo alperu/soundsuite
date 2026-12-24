@@ -106,20 +106,34 @@ const cache = new Map<string, CacheEntry>();
 export function clearCorpusDenominatorCache(): void {
   cache.clear();
   pageCache = null;
+  pageRead = null;
 }
 
+type DocumentPagesResult = { documents: DocumentPages[] } | { documents: null; reason: string };
+
 let pageCache: { path: string; documents: DocumentPages[]; expires: number } | null = null;
+/** The read under way, so that scans at the same time share it. */
+let pageRead: { path: string; result: Promise<DocumentPagesResult> } | null = null;
 
 /**
  * Each indexed document, with its pages that no search can read. What has a chunk
  * comes from LanceDB. PageCache and PageScore only explain a gap.
  */
-export async function getDocumentPages(
-  context: ToolExecutionContext,
-): Promise<{ documents: DocumentPages[] } | { documents: null; reason: string }> {
+export async function getDocumentPages(context: ToolExecutionContext): Promise<DocumentPagesResult> {
   const path = lancedbPath();
   if (pageCache && pageCache.path === path && pageCache.expires > Date.now()) return pageCache;
+  if (pageRead?.path === path) return pageRead.result;
 
+  const read = { path, result: readDocumentPages(context, path) };
+  pageRead = read;
+  try {
+    return await read.result;
+  } finally {
+    if (pageRead === read) pageRead = null;
+  }
+}
+
+async function readDocumentPages(context: ToolExecutionContext, path: string): Promise<DocumentPagesResult> {
   try {
     const all = await context.database.document.findMany({
       select: { id: true, caseId: true, fileName: true, pageCount: true, status: true },

@@ -71,7 +71,7 @@ more than one case, so an item may name its own case.
 
 | Check | Result |
 |---|---|
-| About 700 real passages with two different neighbour words changed over | 0 `verified` |
+| 1,126 real passages with two different neighbour words changed over | 0 `verified` |
 | 300 real passages with one word replaced | 0 `verified` |
 | 300 passages made from two pages | 0 `verified` |
 | 300 real passages, right page | 263 `verified`, 37 `near-match`, 0 `not-matched` |

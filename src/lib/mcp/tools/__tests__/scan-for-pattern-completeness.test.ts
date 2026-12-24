@@ -71,6 +71,13 @@ it('says when the keyword pool was capped', async () => {
   expect(completeness).toMatchObject({ method: 'fts+regex', poolCapped: true, exhaustiveOverIndex: false, candidatePool: 10 });
 });
 
+it('does not call the pool capped when a full scan took over', async () => {
+  // 5 candidates of 40 for one row, and none of them matches: the tool scans instead.
+  const { completeness, candidatePool } = await scan({ pattern: '\\bkettle\\b.{0,40}\\bzzyzx\\b', limit: 1 });
+  expect(candidatePool).toBe(5);
+  expect(completeness).toMatchObject({ method: 'full-scan', poolCapped: false, exhaustiveOverIndex: true, provenAbsence: true });
+});
+
 it('claims nothing for a branch that keywords may miss', async () => {
   const { completeness } = await scan({ pattern: 'purple zzyzx' });
   expect(completeness).toMatchObject({ exhaustiveOverIndex: false, provenAbsence: false, coveredKeywordSet: false });
@@ -104,7 +111,8 @@ it('gives null, not 0, when the figures cannot be read', async () => {
   dbPath = '/nonexistent/lancedb';
   try {
     const { completeness } = await scan({ pattern: '[z]zyzx' });
-    expect(completeness).toMatchObject({ indexedChunks: null, pages: null });
+    // The scan read the table to its end, so it is exhaustive. How much of the corpus that is, nobody knows.
+    expect(completeness).toMatchObject({ exhaustiveOverIndex: true, indexedChunks: null, pages: null });
   } finally {
     dbPath = real.dbPath;
   }

@@ -1993,7 +1993,8 @@ export class ScanForPatternTool extends BaseMCPTool<
       method: strategy,
       verified: verify || strategy === 'full-scan',
       truncated,
-      poolCapped,
+      // A full scan that took over read past the pool.
+      poolCapped: poolCapped && strategy === 'fts+regex',
       ...(scanned !== undefined ? { scanned } : {}),
       ...(candidatePool !== undefined ? { candidatePool } : {}),
       ...(strategy === 'fts+regex' ? { coveredKeywordSet, chunksOutsideKeywordIndex: unindexed } : {}),
