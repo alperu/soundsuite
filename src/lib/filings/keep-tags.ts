@@ -7,7 +7,7 @@
  */
 import { TAG_SPEC_BY_KIND, type EntityKind } from '@/components/case/tag-spec'
 import { classifyFilingEntityKind } from '@/lib/filings/classify-entity-kind'
-import { dayOf } from '@/lib/filings/day'
+import { dateOfDay, dayOf } from '@/lib/filings/day'
 import { ownModelForFiling, writeFiledOn } from '@/lib/filings/filed-date'
 import {
   ensureClerksRecordForFiling,
@@ -48,7 +48,9 @@ function valuesOf(model: string, row: Tags, filing: Filing): Tags {
 }
 
 const same = (a: unknown, b: unknown) =>
-  JSON.stringify(a) === JSON.stringify(b) || (refToId(a) !== null && refToId(a) === refToId(b))
+  JSON.stringify(a) === JSON.stringify(b) ||
+  (refToId(a) !== null && refToId(a) === refToId(b)) ||
+  (dayOf(a) !== null && dayOf(a) === dayOf(b))
 
 function ensureRow(tx: any, model: string, kind: EntityKind, id: string): Promise<any> {
   if (model === 'motion') return ensureMotionForFiling(id, { client: tx })
@@ -98,6 +100,11 @@ export async function keepTagsOnTypeChange(tx: any, filing: Filing, oldType: str
     columns.revisionSeq = copy.revisionSeq
     delete copy.revisionSeq
   }
+  if (toModel === 'reportersRecord' && dayOf(copy.hearingDate)) {
+    // A column here. As a tag it would win over the column, and hide each later edit.
+    columns.hearingDate = dateOfDay(dayOf(copy.hearingDate))
+    delete copy.hearingDate
+  }
   if (copy.fileRef) {
     // On some tables this is a foreign key, and the document can be gone.
     const docId = refToId(copy.fileRef)
@@ -125,8 +132,10 @@ export async function keepTagsOnTypeChange(tx: any, filing: Filing, oldType: str
     })
   }
   const oldDay = dayOf(fromModel === 'clerksRecord' ? oldRow.filedOn : had.filedOn)
-  await writeFiledOn(tx, filing, dayOf(filing.filingDate) ?? oldDay)
+  // With no day here, leave the one that the new row can have: it is stored nowhere else.
+  const day = dayOf(filing.filingDate) ?? oldDay
+  if (day) await writeFiledOn(tx, filing, day)
 
-  const now: Tags = { ...has, ...own, ...(columns.revisionSeq ? { revisionSeq: columns.revisionSeq } : {}) }
+  const now: Tags = { ...has, ...own, ...columns }
   return shown.filter((k) => !same(had[k], now[k]))
 }

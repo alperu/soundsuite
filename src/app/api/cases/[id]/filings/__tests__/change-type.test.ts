@@ -19,15 +19,18 @@ const db = prisma as any
 const ENTITY = ['motion', 'motionAttachment', 'clerksRecord', 'reportersRecord']
 const MARK = { _kind: 'marker' }
 
+/** `structuredClone` gives a Date that is not a Date of this test realm. */
+const clone = (r: Row | null) => r && { ...r, ...(r.tags && { tags: structuredClone(r.tags) }) }
+
 function table(rows: Row[]) {
   const find = (id: string) => rows.find((r) => r.id === id) ?? null
   return {
     rows,
-    findUnique: jest.fn(async ({ where }: Row) => structuredClone(find(where.id))),
+    findUnique: jest.fn(async ({ where }: Row) => clone(find(where.id))),
     // By id, or "is this slug taken?", or "the first document". The last two find nothing.
-    findFirst: jest.fn(async ({ where }: Row) => (typeof where?.id === 'string' ? structuredClone(find(where.id)) : null)),
-    create: jest.fn(async ({ data }: Row) => { rows.push(structuredClone(data)); return structuredClone(data) }),
-    update: jest.fn(async ({ where, data }: Row) => structuredClone(Object.assign(find(where.id)!, structuredClone(data)))),
+    findFirst: jest.fn(async ({ where }: Row) => (typeof where?.id === 'string' ? clone(find(where.id)) : null)),
+    create: jest.fn(async ({ data }: Row) => { rows.push(clone(data)!); return clone(data) }),
+    update: jest.fn(async ({ where, data }: Row) => clone(Object.assign(find(where.id)!, clone(data)))),
   }
 }
 
@@ -128,6 +131,29 @@ it('a filing with no tags yet gets no new row', async () => {
   seed({ filingType: 'Motion' })
   await edit({ filingType: 'Notice' })
   expect(writes()).toEqual([])
+})
+
+it.each([
+  ['Motion', 'motion', { tags: { motion: MARK, filedOn: '2020-01-02' } }],
+  ["Clerk's Record", 'clerksRecord', { filedOn: DAY }],
+])('keeps a filed date that only the %s row has', async (type, model, old) => {
+  seed({ filingType: 'Notice' }, { [model]: old, motionAttachment: { attachmentKind: 'notice', tags: { notice: MARK } } })
+  await edit({ filingType: type })
+  expect(row(model)).toMatchObject(old)
+})
+
+// The Reporter's Record holds this date in a column. A tag would hide each later edit.
+it('moves the hearing date of a transcript to the column of a record, and back', async () => {
+  seed({ filingType: 'Transcript' }, {
+    motionAttachment: { attachmentKind: 'transcript', tags: { transcript: MARK, hearingDate: '2020-01-02' } },
+  })
+  const there = await edit({ filingType: "Reporter's Record" })
+  expect(row('reportersRecord').hearingDate).toEqual(DAY)
+  expect(row('reportersRecord').tags ?? {}).not.toHaveProperty('hearingDate')
+  expect(there.tagsNotCopied).toBeUndefined()
+  const back = await edit({ filingType: 'Transcript' })
+  expect(row('motionAttachment').tags.hearingDate).toBe('2020-01-02')
+  expect(back.tagsNotCopied).toBeUndefined()
 })
 
 // Task 101: the type decides between CR and RR in a citation.
