@@ -78,8 +78,6 @@ export interface ProduceOptions {
  * sample of 1,117 OCR pages the share is under 0.3 or over 0.6 for all but 7.
  */
 const MIN_BLOCK_TEXT_SHARE = 0.5;
-/** A block with this share of its words in the OCR text is a second copy. */
-const COPY_WORD_SHARE = 0.8;
 
 const FURNITURE = new Set<DocparseBlock['type']>(['page_header', 'page_footer', 'page_number', 'seal', 'signature']);
 const words = (s: string): string[] => s.toLowerCase().match(/[a-z0-9]{3,}/g) ?? [];
@@ -98,14 +96,18 @@ function keepOcrText(ocrText: string, blocks: DocparseBlock[]): DocparseBlock[] 
   if (length >= ocrText.trim().length * MIN_BLOCK_TEXT_SHARE) return null;
 
   const ocrWords = new Set(words(ocrText));
+  // Only when the OCR text has every word of the block, so no word is lost.
   const isCopy = (b: DocparseBlock) => {
     const w = words(b.text);
-    return w.length > 0 && w.filter(x => ocrWords.has(x)).length >= w.length * COPY_WORD_SHARE;
+    return w.length > 0 && w.every(x => ocrWords.has(x));
   };
   const order = Math.max(-1, ...blocks.map(b => b.order)) + 1;
   return [
     { type: 'paragraph', text: ocrText, bbox: null, order },
-    ...blocks.filter(b => FURNITURE.has(b.type) || !isCopy(b)),
+    ...blocks.filter(b => FURNITURE.has(b.type) || !isCopy(b)).map(b =>
+      // Only the page fallback indexed this text, and the page no longer needs
+      // the fallback. Make it a paragraph, so it stays in the index.
+      searchable.length === 0 && b.text.trim() && !isCopy(b) ? { ...b, type: 'paragraph' as const } : b),
   ];
 }
 

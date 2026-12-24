@@ -172,6 +172,20 @@ describe('produceStructuredPages', () => {
       expect(count(text, PHRASE)).toBe(1);
     });
 
+    it('keeps a block that has one word the OCR text does not have', async () => {
+      const p = { ...page(1, OCR_TEXT.length, OCR_TEXT), textFromOcr: true };
+      const almostCopy = { ...STAMP, text: 'the tenant returned the garage key in week 7 to Marlowe' };
+      const { text } = await run(p, [almostCopy, SCAN], '');
+      expect(text).toContain('to Marlowe');
+    });
+
+    it('keeps header text that only the page fallback indexed', async () => {
+      const p = { ...page(1, OCR_TEXT.length, OCR_TEXT), textFromOcr: true };
+      const { text } = await run(p, [FOOTER, SCAN], '');
+      expect(count(text, PHRASE)).toBe(1);
+      expect(text).toContain('Copy 000123');
+    });
+
     it('uses the blocks when the figure OCR works', async () => {
       const p = { ...page(1, OCR_TEXT.length, OCR_TEXT), textFromOcr: true };
       const { counters, text } = await run(p, [STAMP, SCAN], OCR_TEXT);
