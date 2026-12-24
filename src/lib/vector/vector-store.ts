@@ -609,6 +609,19 @@ export class VectorStore {
     }));
   }
 
+  /**
+   * The chunks with a letter or an accent outside ASCII. A keyword search can miss a
+   * word in them: the index stems `résumés` before it folds it, so `resumes` does not
+   * find it (docs/tasks/86). LanceDB tests the text, so only these rows are read.
+   */
+  async rowsWithOtherLetters(filter?: Record<string, any>): Promise<SearchResult[]> {
+    const clause = String.raw`regexp_like(text, '[[\p{L}\p{M}\p{N}]--[a-zA-Z0-9]]')`;
+    return this.scanTextColumn({
+      filter: { ...filter, _rawWhere: [...(filter?._rawWhere ?? []), clause] },
+      limit: Number.MAX_SAFE_INTEGER,
+    });
+  }
+
   /** The page of each chunk that the filter allows. Its length is the chunk count. */
   async chunkPages(filter: Record<string, any>): Promise<number[]> {
     if (!this.table) return [];

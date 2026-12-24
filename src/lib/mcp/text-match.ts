@@ -24,12 +24,18 @@ const FOLD_CHARS: Record<string, string> = {
   ' ': ' ', ' ': ' ', '　': ' ',
 };
 
+/** Letters that NFKD does not split. The index stores them as these letters too. */
+const FOLD_LETTERS: Record<string, string> = {
+  'ı': 'i', 'ø': 'o', 'Ø': 'O', 'ł': 'l', 'Ł': 'L', 'đ': 'd', 'Đ': 'D', 'ð': 'd', 'Ð': 'D',
+  'þ': 'th', 'Þ': 'TH', 'æ': 'ae', 'Æ': 'AE', 'œ': 'oe', 'Œ': 'OE', 'ß': 'ss',
+};
+
 const COMBINING_MARKS = /[̀-ͯ᪰-᫿᷀-᷿⃐-⃰︠-︯]/g;
 /** Nothing outside ASCII means nothing to fold — the fast path a 250k-row scan needs. */
 const NEEDS_FOLD = /[^\x00-\x7f]/;
 
 function foldChar(ch: string): string {
-  const mapped = FOLD_CHARS[ch];
+  const mapped = FOLD_CHARS[ch] ?? FOLD_LETTERS[ch];
   if (mapped !== undefined) return mapped;
   return ch.normalize('NFKD').replace(COMBINING_MARKS, '');
 }

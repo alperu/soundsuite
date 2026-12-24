@@ -78,6 +78,56 @@ describe('a branch that looks bounded and is not', () => {
   });
 });
 
+/**
+ * The index takes the ending off a word before it takes off the accents, so it
+ * stores `résumés` in another form than `resumes`.
+ */
+describe('a word that the document writes with other letters', () => {
+  it.each([
+    ['an accent near the end', '\\bresumes\\b|\\bzircon\\b', 'Two résumés were filed.', 'résumés'],
+    ['an accent apart from its letter', '\\blantern\\b|\\bzircon\\b', 'The lante\u0301rn fell.', 'lante\u0301rn'],
+    ['two letters in one', '\\bfiled\\b|\\bzircon\\b', 'Two were ﬁled.', 'ﬁled'],
+    ['a letter with no dot', '\\bKirdal\\b|\\bzircon\\b', 'Mr. Kırdal came.', 'Kırdal'],
+    ['a capital with a dot', '\\bIrdal\\b|\\bzircon\\b', 'Mr. İrdal came.', 'İrdal'],
+  ])('finds it: %s', async (_name, pattern, text, match) => {
+    await setUp([text]);
+    const res = await real.scan({ pattern });
+    expect(matches(res)).toEqual([match]);
+    expect(res.completeness.provenAbsence).toBe(false);
+  });
+
+  it('finds it beside a row that the index does find', async () => {
+    await setUp(['Two résumés were filed.', 'It resumes at noon.']);
+    const res = await real.scan({ pattern: '\\bresumes\\b' });
+    expect(matches(res)).toEqual(['resumes', 'résumés']);
+    expect(res.completeness).toMatchObject({ exhaustiveOverIndex: true });
+  });
+
+  it('finds it on the page after the first', async () => {
+    await setUp(['Two résumés were filed.', 'It resumes at noon.', 'It resumes at one.']);
+    const first = await real.scan({ pattern: '\\bresumes\\b', limit: 1 });
+    const seen = [first];
+    while (seen[seen.length - 1].nextCursor && seen.length < 9) {
+      seen.push(await real.scan({ pattern: '\\bresumes\\b', limit: 1, cursor: seen[seen.length - 1].nextCursor }));
+    }
+    expect(new Set(seen.flatMap(matches))).toEqual(new Set(['resumes', 'résumés']));
+  });
+
+  it('stays inside the filter', async () => {
+    await setUp(['Two résumés were filed.']);
+    const res = await real.scan({ pattern: '\\bresumes\\b|\\bzircon\\b', whereClauses: ['page_number = 1'] });
+    expect(res.results).toEqual([]);
+    expect(res).toMatchObject({ strategy: 'fts+regex', completeness: { provenAbsence: true } });
+  });
+
+  it('keeps the keyword path when the index finds every accent', async () => {
+    await setUp(['A café stood there.', 'Another café.']);
+    const res = await real.scan({ pattern: '\\bcafe\\b' });
+    expect(res).toMatchObject({ strategy: 'fts+regex', completeness: { exhaustiveOverIndex: true } });
+    expect(res.results).toHaveLength(2);
+  });
+});
+
 describe('a word the index drops', () => {
   it('finds a word whose stem is a stopword', async () => {
     await setUp(['She was willing to sign.']);

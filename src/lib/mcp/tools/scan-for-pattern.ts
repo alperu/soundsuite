@@ -1812,9 +1812,14 @@ export class ScanForPatternTool extends BaseMCPTool<
         matchedResults = allMatches.slice(pageOffset);
 
         const pageFills = matchedResults.length > limit;
+        // The pool looks complete, but the index can miss a word with an accent. Read
+        // those rows before this page ends the answer.
+        const pool = new Set(searchResults.map((r) => r.chunkId));
+        const missedSpelling = coveredKeywordSet && verify && !poolCapped && !pageFills && scanSupported &&
+          !!(await store.rowsWithOtherLetters?.(filter))?.some((r) => !pool.has(r.chunkId) && matchesPattern(r.text));
         // When the page escalates below, the pool's limits are moot — saying
         // anything about unreached matches there would contradict the scan.
-        const willEscalate = poolCapped && !pageFills && verify && scanSupported;
+        const willEscalate = (poolCapped && !pageFills && verify && scanSupported) || missedSpelling;
         // A superset pool that was never truncated: whatever the regex rejected,
         // nothing outside the pool could have satisfied it either.
         const exhaustivePool =
@@ -1865,7 +1870,8 @@ export class ScanForPatternTool extends BaseMCPTool<
           // this page would end the answer with no cursor to follow. A caller
           // obeying the "page to exhaustion" contract would read that as
           // complete. Finish the job with a strategy that can actually finish.
-          warnings.push(
+          warnings.push(missedSpelling
+            ? 'The keyword index does not find each accented spelling of these words — ran a full regex scan instead.'
             // States the ACTION, not the outcome. This warning is pushed before
             // `runFullScan` below, so it cannot know what the scan covered. It
             // previously read "so the result is exhaustive over the index" —
@@ -1874,7 +1880,7 @@ export class ScanForPatternTool extends BaseMCPTool<
             // `warnings[]` as "Results are partial — follow `nextCursor`".
             // What the scan actually proved is stated afterwards, by
             // `noteFullScan` or by the truncation/cap warnings.
-            `Keyword recall was capped at ${fetchLimit} candidates and this page would ` +
+            : `Keyword recall was capped at ${fetchLimit} candidates and this page would ` +
             'have ended the answer — escalating to a full regex scan, which is not ' +
             'bounded by that cap. What it covered is reported below.',
           );
