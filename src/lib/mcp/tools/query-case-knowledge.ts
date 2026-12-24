@@ -6,8 +6,7 @@ import {
 } from '../tool-types';
 import { SearchQuery, MatchQuery, BooleanQuery, Occur, Operator } from '../../vector/vector-store';
 import type { FullTextQuery } from '../../vector/vector-store';
-import type { CitationInput } from '../../citations/citation-formatter';
-import { detectLineNumbers } from '../../citations/line-number-detector';
+import { buildRecordCitationInput } from '../../citations/record-citation-input';
 import { QueryPreprocessor } from '../../search/query-preprocessor';
 import { rerank, type RerankOutcome, type RerankSkipReason } from '../../search/reranker';
 import { getChatVectorStore } from '../../chat/chat-vector-store';
@@ -689,58 +688,18 @@ export class QueryCaseKnowledgeTool extends BaseMCPTool<
           select: { fileName: true, filing: true, case: true, documentType: true },
         });
 
-        // Use metadata from LanceDB first, fall back to Prisma lookup for legacy rows,
-        // then fall back to document.documentType (set during filing detection even without a Filing record)
-        const filingType = result.metadata.filingType
-          || (document as any)?.filing?.filingType
-          || document?.documentType
-          || undefined;
-        let volumeNumber: number | undefined = result.metadata.volumeNumber || (document as any)?.filing?.volumeNumber;
-        // Extract volume number from filename as fallback (e.g. "-VOL002" or "-VOL2")
-        if (!volumeNumber && document?.fileName) {
-          const volMatch = document.fileName.match(/-VOL(\d+)/i);
-          if (volMatch) volumeNumber = parseInt(volMatch[1], 10);
-        }
         // The chunk row already carries case_id; fall back to the Document's
         // case relation for rows indexed before the column was stamped.
         const rowCaseId: string | undefined =
           result.metadata.caseId || (document as any)?.case?.id || caseId || undefined;
         const caseCtx = contextFor(rowCaseId);
-        const caseNumber = result.metadata.caseNumber || (document as any)?.case?.caseNumber || caseCtx.caseNumber;
         const filingId: string | undefined = (document as any)?.filing?.id;
         if (filingId && result.metadata.documentId) {
           docFilingIds.set(result.metadata.documentId, filingId);
         }
 
-        // Build citation input
-        const totalVolumes = filingType ? (caseCtx.volumeCountMap.get(filingType) ?? 1) : 1;
-        const filing = (document as any)?.filing;
-        const citationInput: CitationInput = {
-          filingType,
-          volumeNumber,
-          totalVolumes,
-          caseNumber: caseNumber || undefined,
-          pageNumber: result.metadata.pageNumber,
-          fileName: document?.fileName,
-          isSupplemental: filing?.isSupplemental || false,
-          supplementalOrder: filing?.supplementalOrder || undefined,
-        };
-
-        // Line numbers for Reporter's Record filings: prefer stored metadata, fall back to detection
-        if (filingType) {
-          const ft = filingType.toLowerCase();
-          if (ft.includes("reporter") || ft === 'rr') {
-            if (result.metadata.startLine && result.metadata.endLine) {
-              citationInput.lineStart = result.metadata.startLine;
-              citationInput.lineEnd = result.metadata.endLine;
-            } else {
-              const lineRange = detectLineNumbers(result.text);
-              citationInput.lineStart = lineRange.startLine;
-              citationInput.lineEnd = lineRange.endLine;
-            }
-          }
-        }
-
+        const citationInput = buildRecordCitationInput(result, document, caseCtx);
+        const { filingType, volumeNumber, caseNumber } = citationInput;
         const formatted = caseCtx.formatter.format(citationInput);
 
         // Draft guard: prefer the chunk stamp, fall back to the Document tag
@@ -761,7 +720,7 @@ export class QueryCaseKnowledgeTool extends BaseMCPTool<
           recordStatus: chunkRecordStatus,
           filingType,
           volumeNumber,
-          caseNumber: caseNumber || undefined,
+          caseNumber,
           caseId: rowCaseId,
           // Filled by the batched motion lookup below — one query for the
           // whole result set, never one per item.

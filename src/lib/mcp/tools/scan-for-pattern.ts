@@ -5,8 +5,7 @@ import {
   ToolConfigEntry,
 } from '../tool-types';
 import { SearchQuery, SearchResult, MatchQuery, Operator } from '../../vector/vector-store';
-import type { CitationInput } from '../../citations/citation-formatter';
-import { detectLineNumbers } from '../../citations/line-number-detector';
+import { buildRecordCitationInput } from '../../citations/record-citation-input';
 import { attachMotionIds } from '../motion-resolution';
 import { resolveCaseScope, caseScopeFilter, caseScopeIds, type CaseScope } from '../case-scope';
 import { getCorpusDenominator, provenAbsenceClause } from '../corpus-denominator';
@@ -1311,52 +1310,18 @@ export class ScanForPatternTool extends BaseMCPTool<
           }
         }
 
-        // Build citation (same logic as query-case-knowledge)
-        const filingType = result.metadata.filingType
-          || (document as any)?.filing?.filingType
-          || document?.documentType
-          || undefined;
-        let volumeNumber: number | undefined = result.metadata.volumeNumber || (document as any)?.filing?.volumeNumber;
-        if (!volumeNumber && document?.fileName) {
-          const volMatch = document.fileName.match(/-VOL(\d+)/i);
-          if (volMatch) volumeNumber = parseInt(volMatch[1], 10);
-        }
         // The chunk row already carries case_id; fall back to the Document's
         // case relation for rows indexed before the column was stamped.
         const rowCaseId: string | undefined =
           result.metadata.caseId || (document as any)?.case?.id || caseId || undefined;
         const caseCtx = contextFor(rowCaseId);
-        const caseNumber = result.metadata.caseNumber || (document as any)?.case?.caseNumber || caseCtx.caseNumber;
         const filingId: string | undefined = (document as any)?.filing?.id;
         if (filingId && result.metadata.documentId) {
           docFilingIds.set(result.metadata.documentId, filingId);
         }
-        const totalVolumes = filingType ? (caseCtx.volumeCountMap.get(filingType) ?? 1) : 1;
 
-        const citationInput: CitationInput = {
-          filingType,
-          volumeNumber,
-          totalVolumes,
-          caseNumber: caseNumber || undefined,
-          pageNumber: result.metadata.pageNumber,
-          fileName: document?.fileName,
-        };
-
-        // Line numbers for Reporter's Record: prefer stored metadata, fall back to detection
-        if (filingType) {
-          const ft = filingType.toLowerCase();
-          if (ft.includes('reporter') || ft === 'rr') {
-            if (result.metadata.startLine && result.metadata.endLine) {
-              citationInput.lineStart = result.metadata.startLine;
-              citationInput.lineEnd = result.metadata.endLine;
-            } else {
-              const lineRange = detectLineNumbers(result.text);
-              citationInput.lineStart = lineRange.startLine;
-              citationInput.lineEnd = lineRange.endLine;
-            }
-          }
-        }
-
+        const citationInput = buildRecordCitationInput(result, document, caseCtx);
+        const { filingType, volumeNumber, caseNumber } = citationInput;
         const formatted = caseCtx.formatter.format(citationInput);
 
         return {
@@ -1373,7 +1338,7 @@ export class ScanForPatternTool extends BaseMCPTool<
           citationShort: formatted.short,
           filingType,
           volumeNumber,
-          caseNumber: caseNumber || undefined,
+          caseNumber,
           caseId: rowCaseId,
           // Filled by the batched motion lookup below — one query for the
           // whole result set, never one per item.

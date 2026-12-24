@@ -85,6 +85,17 @@ export function detectLineNumbers(text: string): LineRange {
 }
 
 /**
+ * `detectLineNumbers` for a chunk whose page is known. A lone number equal to
+ * the page number is the printed page number, not a line, so it gives no range.
+ * A wrong line in a citation is worse than no line.
+ */
+export function detectTranscriptLines(text: string, pageNumber: number): LineRange {
+  const range = detectLineNumbers(text);
+  const isPageNumber = range.startLine === range.endLine && range.startLine === pageNumber;
+  return isPageNumber ? {} : range;
+}
+
+/**
  * Extract line numbers matching a regex pattern from text.
  */
 function extractWithPattern(text: string, pattern: RegExp): number[] {

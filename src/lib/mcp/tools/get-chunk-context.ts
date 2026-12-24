@@ -42,8 +42,7 @@ import {
 } from '../tool-types';
 import { McpError } from '../llm-policy';
 import type { SearchResult } from '../../vector/vector-store';
-import type { CitationInput } from '../../citations/citation-formatter';
-import { detectLineNumbers } from '../../citations/line-number-detector';
+import { buildRecordCitationInput } from '../../citations/record-citation-input';
 import { recordStatusFromTags } from '../../ingestion/draft-detector';
 import { DRAFT_CITE_MARKER } from '../../search/context-builder';
 import { pickProvenance } from '../../search/chunk-provenance';
@@ -502,38 +501,8 @@ export class GetChunkContextTool extends BaseMCPTool<
 
     const chunks: ChunkContextEntry[] = selected.map(({ row, position }) => {
       const m = row.metadata;
-      const filingType =
-        m.filingType || document?.filing?.filingType || document?.documentType || undefined;
-      let volumeNumber: number | undefined = m.volumeNumber || document?.filing?.volumeNumber;
-      if (!volumeNumber && document?.fileName) {
-        const volMatch = String(document.fileName).match(/-VOL(\d+)/i);
-        if (volMatch) volumeNumber = parseInt(volMatch[1], 10);
-      }
-      const caseNumber = m.caseNumber || document?.case?.caseNumber || caseCtx.caseNumber;
-
-      const citationInput: CitationInput = {
-        filingType,
-        volumeNumber,
-        totalVolumes: filingType ? (caseCtx.volumeCountMap.get(filingType) ?? 1) : 1,
-        caseNumber: caseNumber || undefined,
-        pageNumber: num(m.pageNumber),
-        fileName: document?.fileName,
-        isSupplemental: document?.filing?.isSupplemental || false,
-        supplementalOrder: document?.filing?.supplementalOrder || undefined,
-      };
-      if (filingType) {
-        const ft = filingType.toLowerCase();
-        if (ft.includes('reporter') || ft === 'rr') {
-          if (m.startLine && m.endLine) {
-            citationInput.lineStart = num(m.startLine);
-            citationInput.lineEnd = num(m.endLine);
-          } else {
-            const lineRange = detectLineNumbers(row.text);
-            citationInput.lineStart = lineRange.startLine;
-            citationInput.lineEnd = lineRange.endLine;
-          }
-        }
-      }
+      const citationInput = buildRecordCitationInput(row, document, caseCtx);
+      const { filingType, volumeNumber, caseNumber } = citationInput;
       const formatted = caseCtx.formatter.format(citationInput);
 
       // Draft guard: the chunk's own stamp first, then the Document tag for
@@ -560,7 +529,7 @@ export class GetChunkContextTool extends BaseMCPTool<
         citationShort: formatted.short + draftSuffix,
         filingType,
         volumeNumber,
-        caseNumber: caseNumber || undefined,
+        caseNumber,
         motionId: undefined as string | undefined,
         filingSlug: document?.filing?.slug || undefined,
         isExhibit: !!m.isExhibit,

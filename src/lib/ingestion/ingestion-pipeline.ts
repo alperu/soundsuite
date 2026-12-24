@@ -27,7 +27,7 @@ import { computeReadiness } from './readiness/score';
 import type { ReadinessResult } from './readiness/types';
 import { READINESS_MODEL_VERSION } from './readiness/types';
 import { extractAnnotationsForDocument, PageAnnotation, buildAnnotationMarkers } from './annotation-extractor';
-import { detectLineNumbers } from '../citations/line-number-detector';
+import { detectTranscriptLines } from '../citations/line-number-detector';
 import { detectDraftStatus, recordStatusFromTags, type RecordStatus } from './draft-detector';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -1107,20 +1107,12 @@ export class IngestionPipeline {
 
             // Extract line numbers for RR chunks from properly formatted text
             if (isChunkRR) {
-              const lineRange = detectLineNumbers(chunk.text);
-              // Defense-in-depth: a single-number "range" equal to the page
-              // number is the page-number artifact of flat-extracted text
-              // masquerading as a line number — reject it rather than store
-              // a false citation (measured: all 3 stamps on a mis-routed RR
+              // Drops a page number that looks like a line number, so no false
+              // citation is stored (measured: all 3 stamps on a mis-routed RR
               // were exactly this shape).
-              const pageEcho =
-                lineRange.startLine !== undefined &&
-                lineRange.startLine === lineRange.endLine &&
-                lineRange.startLine === chunk.metadata.pageNumber;
-              if (!pageEcho) {
-                chunk.metadata.startLine = lineRange.startLine;
-                chunk.metadata.endLine = lineRange.endLine;
-              }
+              const lineRange = detectTranscriptLines(chunk.text, chunk.metadata.pageNumber);
+              chunk.metadata.startLine = lineRange.startLine;
+              chunk.metadata.endLine = lineRange.endLine;
 
               // Speaker stamping (task #13 phase 1): distinct speaker turns
               // whose printed-line interval overlaps the chunk's stamped
@@ -1146,8 +1138,8 @@ export class IngestionPipeline {
                 const matched = pageLines.filter(l => chunk.text.includes(l.text));
                 const blockStart = matched.length ? Math.min(...matched.map(l => l.lineNumber)) : undefined;
                 const blockEnd = matched.length ? Math.max(...matched.map(l => l.lineNumber)) : undefined;
-                const legacyStart = pageEcho ? undefined : lineRange.startLine;
-                const legacyEnd = pageEcho ? undefined : lineRange.endLine;
+                const legacyStart = lineRange.startLine;
+                const legacyEnd = lineRange.endLine;
                 if (blockStart === undefined && legacyStart === undefined) {
                   // both unstamped — not a comparison point
                 } else if (blockStart === undefined) {
