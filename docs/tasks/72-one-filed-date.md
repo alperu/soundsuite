@@ -58,8 +58,8 @@ field from the model's list as well.
 ## Risks
 
 - **Do not rewrite old rows here.** First count, read-only, how many rows disagree on the server. The
-  user then decides. Local count: 20 filings hold both values and none disagree. 14 hold only the column. The
-  server count is still open.
+  user then decides. Local count: all 34 filings with `filingDate` also have the tag, and none
+  disagree. The server count is still open.
 - **Time zones.** Store and compare the day only, or a date can move by one. The filing page and the search
   picker now show the stored day.
 
