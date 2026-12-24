@@ -1,6 +1,6 @@
 # Page and line for a transcript hit
 
-**Status:** Proposed · **Effort:** M · **Priority:** P2 (item 1: P1) · **Created:** 2026-12-24
+**Status:** Item 1 done (2026-12-24, not deployed), the rest proposed · **Effort:** M · **Priority:** P2 (item 1: P1) · **Created:** 2026-12-24
 **Report:** [`REPORT-v18-citation-check-field-report.md`](../MCP-Improvements/REPORT-v18-citation-check-field-report.md), recommendation 6
 **Depends on:** nothing. Shares code with [`28-server-side-speaker-attribution.md`](./28-server-side-speaker-attribution.md)
 
@@ -19,7 +19,7 @@ also be wrong: a page number at the top of a page can be read as a line number.
 | Fact | Where |
 |---|---|
 | Ingest stores a range for the whole chunk, after a check for page numbers | `src/lib/ingestion/ingestion-pipeline.ts:1109-1123` |
-| With no stored range, the scan works it out again, **without** that check | `src/lib/mcp/tools/scan-for-pattern.ts:1352-1356` |
+| With no stored range, the scan works it out again, with the same check since item 1 | `src/lib/citations/record-citation-input.ts` |
 | The row has no line field | `scan-for-pattern.ts:1362-1389` |
 | `page` is the PDF page | `src/lib/ingestion/pdf-parser.ts:694-700` |
 | A scan over all cases uses a plain citation with no lines | `scan-for-pattern.ts:1264-1267` |
@@ -29,14 +29,14 @@ stored range cannot confirm "lines 10 to 14". On the served store, one row on PD
 
 ## Approach
 
-Stop the false line first. Then find the printed numbers around the match itself. If they are not clear, return
+Stop the false line first (done, item 1). Then find the printed numbers around the match itself. If they are not clear, return
 no line. **A wrong line is worse than no line.**
 
 ## Work
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Put the page-number check in one shared function, and use it in the scan too. | ☐ |
+| 1 | Put the page-number check in one shared function, and use it in the scan too. | ✅ `detectTranscriptLines` in `src/lib/citations/line-number-detector.ts`. Ingest and the three tools use it. Done with [task 101](./101-lock-rr-and-cr-citations.md). |
 | 2 | Add `matchLineStart` and `matchLineEnd`, read from the printed numbers around the match. Leave them out when unclear. Never return 0. | ☐ |
 | 3 | Add `lineBasis`, so a caller knows where the lines came from. | ☐ |
 | 4 | Build citations from the cases of the returned rows, so a scan over all cases can show lines. The code comments call today's form intended, so agree on this first. | ☐ |
@@ -57,7 +57,7 @@ no line. **A wrong line is worse than no line.**
 |---|---|---|
 | A synthetic chunk with lines 1 to 25, phrase on lines 10 and 11 | 10 and 11 | Fails: no field |
 | A phrase that appears twice, with no printed numbers | No line fields | — |
-| PDF page 7, no stored range, text starts with `7` and two or more spaces | No line in the citation | Fails: `7:7` |
+| PDF page 7, no stored range, text starts with `7` and two or more spaces | No line in the citation | Passes since item 1 |
 | A scan over all cases, with a mock case set to Texas | Same citation as the scoped scan | Fails: file name and page only |
 
 The last check needs a mock case that has a state. Without one, both forms look the same and prove nothing.
