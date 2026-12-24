@@ -54,6 +54,7 @@ field from the model's list as well.
 | 6 | Compare dates by day, whatever their shape. | ✅ |
 | 7 | Compare a proposed person by the id of the matched person, for the model's proposals and the clerk rule. | ✅ The stored value is now read from the tag first, then the column, as the panel does |
 | 8 | Correct two comments that say `filingDate` is empty everywhere (`connectivity.ts:103`, `scope-graph-data.ts:132`). | ✅ |
+| 9 | Do not empty the date column for text that is not a date. | ✅ Found in review. The save of a Clerk's Record cleared the column and left `filingDate`. It now answers with an error |
 
 ## Risks
 

@@ -55,6 +55,9 @@ Return one result for each entry. Keep the panel open when any entry fails, and 
 | 5 | Panel: keep failed rows on screen with the reason. | ✅ Saved rows leave the stored batch |
 | 6 | Load all filings that an apply names, not the first 50. | ✅ |
 | 7 | "Recent changes": ask the server for `committed` and `reverted` rows only. The log route takes one `status` today (`src/app/api/admin/action-logs/route.ts:22`, `:30`), so let it take a list. Undo sets `reverted` (`src/app/api/cases/[id]/fill-haystack-tags/revert/route.ts:160-166`). | ✅ |
+| 8 | Never link a person who was merged or deleted after the scan. | ✅ Found in review. Apply answers `person-not-found` for every person tag. Undo answers 409 `person_not_found` |
+| 9 | Undo on the row of the type that the filing has now. | ✅ Found in review. After a change of type, undo wrote the old row, did not check the new one, and could move the filed date |
+| 10 | "Create new" for one name on two or more filings makes one person. | ✅ Found in review. It made one person for each row |
 
 ## Risks
 

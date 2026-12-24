@@ -42,6 +42,8 @@ transaction. A value already in the new table wins. Keep the old row.
 | 2 | Add the copy step to the edit route. Use the tag list of the new type to choose the keys. | Done: `src/lib/filings/keep-tags.ts`, in the transaction of the edit route |
 | 3 | If the old row has tags that the new type lacks, name them in the answer, so the dialog can warn. | Done: `tagsNotCopied`. Both edit dialogs show it. It also names a tag when the new table already had another value |
 | 4 | When a change stays in the attachment table, check that the stored kind changes too. | It did not. It does now, with the kind marker |
+| 5 | Keep a filed date that only the new row has. | Done. Found in review: with no date on the filing and the old row, the copy deleted it |
+| 6 | Write the hearing date of a transcript to the column of a Reporter's Record. | Done. Found in review: as a tag it hid each later edit of the column |
 
 ## Risks
 
@@ -58,7 +60,8 @@ transaction. A value already in the new table wins. Keep the old row.
 
 ## Facts
 
-- The filed date always follows `Filing.filingDate`, so an old row cannot bring back an old date.
+- The filed date follows `Filing.filingDate`, so an old row cannot replace a date. If the filing and the row
+  that was left have no date, a date on the new row stays.
 - The copy never writes the volume or the supplement. The filing row holds them, and citations read them
   there.
 - The two edit dialogs sent the filing and the tags at the same time. They now send the tags second, so
