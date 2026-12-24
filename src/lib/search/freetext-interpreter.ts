@@ -787,6 +787,7 @@ export async function interpretQuery(
       chips.push({ key: 'respondent', value: `@${pm.entry.id}`, label: pm.entry.displayName });
     } else if (chosenRole === 'author') {
       filterTerms.push(`authoredBy==@${pm.entry.id}`);
+      chips.push({ key: 'filedBy', value: `@${pm.entry.id}`, label: pm.entry.displayName });
     }
     consumedSpans.push(pm.span);
   }
@@ -868,6 +869,9 @@ export function compileToEnglish(chips: HaystackChip[], freetext?: string): stri
         break;
       case 'hearingDate':
         phrases.push(`heard ${label}`);
+        break;
+      case 'filedBy':
+        phrases.push(`filed by ${stripAt(label)}`);
         break;
       case 'filedAfter':
         phrases.push(`filed on or after ${label}`);

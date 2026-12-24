@@ -4,9 +4,9 @@
  *
  * ADDITIVE by design: this module does NOT touch boolean-to-fts.ts (whose
  * prisma-traverse resolvers compute *filters*). Here we traverse the same
- * authoritative FK graph to *expand* — to answer "what is structurally related
- * to X" — using only confirmed `Motion` columns (amendment chain + denormalized
- * Person role refs + caseId). No LLM entity extraction: every edge is FK-true
+ * authoritative link graph to *expand* — to answer "what is structurally related
+ * to X" — using only confirmed `Motion` links (amendment chain + Person role
+ * tags, or their old columns + caseId). No LLM entity extraction: every edge is a stored link
  * (contrast with Microsoft GraphRAG — see the task doc).
  *
  * Scope is always boundable: every function caps fan-out so a prolific judge or
@@ -14,6 +14,7 @@
  */
 
 import { prisma } from '../db/prisma';
+import { personInRow } from './person-tags';
 
 export type MotionRole = 'judge' | 'movant' | 'respondent';
 
@@ -43,6 +44,7 @@ const MOTION_SELECT = {
   judgeId: true,
   movantId: true,
   respondentId: true,
+  tags: true,
 } as const;
 
 type RawMotion = {
@@ -50,7 +52,11 @@ type RawMotion = {
   revisionSeq: number | null; parentMotionId: string | null;
   amendsId: string | null; supersedesId: string | null;
   judgeId: string | null; movantId: string | null; respondentId: string | null;
+  tags?: unknown;
 };
+
+const ROLE_TAG = { judge: 'judgeRef', movant: 'movantRef', respondent: 'respondentRef' } as const;
+const ROLES = Object.keys(ROLE_TAG) as MotionRole[];
 
 function inScope(caseId: string | null, caseScope?: string[]): boolean {
   if (!caseScope || caseScope.length === 0) return true;
@@ -140,20 +146,17 @@ export async function motionsByPerson(
   opts: { role?: MotionRole; caseScope?: string[]; maxNodes?: number } = {},
 ): Promise<MotionNode[]> {
   const maxNodes = opts.maxNodes ?? MAX_NODES;
-  const roleClauses =
-    opts.role === 'judge' ? [{ judgeId: personId }]
-      : opts.role === 'movant' ? [{ movantId: personId }]
-        : opts.role === 'respondent' ? [{ respondentId: personId }]
-          : [{ judgeId: personId }, { movantId: personId }, { respondentId: personId }];
+  const roles = opts.role ? [opts.role] : ROLES;
+  const where = opts.caseScope && opts.caseScope.length > 0 ? { caseId: { in: opts.caseScope } } : {};
 
-  const where: Record<string, unknown> = { OR: roleClauses };
-  if (opts.caseScope && opts.caseScope.length > 0) where.caseId = { in: opts.caseScope };
-
-  const rows = await prisma.motion.findMany({ where, select: MOTION_SELECT, take: maxNodes });
-  return rows.map((m) => {
-    const role = m.judgeId === personId ? 'judge' : m.movantId === personId ? 'movant' : m.respondentId === personId ? 'respondent' : 'party';
-    return toNode(m as RawMotion, `person is ${role}`);
-  });
+  // The person can be in a tag, in one of two shapes, so read the rows and look.
+  const rows = await prisma.motion.findMany({ where, select: MOTION_SELECT });
+  return rows
+    .flatMap((m) => {
+      const role = roles.find((r) => personInRow(m, ROLE_TAG[r]) === personId);
+      return role ? [toNode(m as RawMotion, `person is ${role}`)] : [];
+    })
+    .slice(0, maxNodes);
 }
 
 /**
@@ -170,18 +173,20 @@ export async function relatedMotions(
   if (!seed || !seed.caseId) return [];
   if (!inScope(seed.caseId, opts.caseScope)) return [];
 
-  const shared: Array<Record<string, unknown>> = [];
-  if (seed.judgeId) shared.push({ judgeId: seed.judgeId });
-  if (seed.movantId) shared.push({ movantId: seed.movantId });
-  if (shared.length === 0) return [];
+  const judge = personInRow(seed, 'judgeRef');
+  const movant = personInRow(seed, 'movantRef');
+  if (!judge && !movant) return [];
 
   const rows = await prisma.motion.findMany({
-    where: { caseId: seed.caseId, id: { not: seed.id }, OR: shared },
+    where: { caseId: seed.caseId, id: { not: seed.id } },
     select: MOTION_SELECT,
-    take: maxNodes,
   });
-  return rows.map((m) => {
-    const why = seed.judgeId && m.judgeId === seed.judgeId ? 'shares judge' : 'shares movant';
-    return toNode(m as RawMotion, `same case, ${why}`);
-  });
+  return rows
+    .flatMap((m) => {
+      const why = judge && personInRow(m, 'judgeRef') === judge ? 'shares judge'
+        : movant && personInRow(m, 'movantRef') === movant ? 'shares movant'
+        : null;
+      return why ? [toNode(m as RawMotion, `same case, ${why}`)] : [];
+    })
+    .slice(0, maxNodes);
 }

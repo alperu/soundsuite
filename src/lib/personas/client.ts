@@ -169,6 +169,8 @@ export interface CreatePersonaBody {
   barNumber?: string | null;
   jurisdiction?: string | null;
   markers?: IntrinsicMarker[];
+  /** Make nobody when a likely double exists. The 409 error body then holds `matches`. */
+  checkDoubles?: boolean;
 }
 
 export async function createPersona(body: CreatePersonaBody): Promise<Persona> {
@@ -254,6 +256,11 @@ export async function removePersonaRole(
 export interface MergePersonasBody {
   keepId: string;
   mergeIds: string[];
+}
+
+/** How many records a merge of this person changes. `filings` is a part of `records`. */
+export async function countPersonaLinks(id: string): Promise<{ records: number; filings: number }> {
+  return request(`/api/personas/${encodeURIComponent(id)}/links`);
 }
 
 export async function mergePersonas(

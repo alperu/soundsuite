@@ -113,6 +113,12 @@ export const CATALOGUE: CatalogueSection[] = [
       { name: 'filingId',   type: 'string', example: 'filingId=="abc123"' },
       { name: 'filingRef',  type: 'ref',    example: 'filingRef==@<filing-uuid>' },
       { name: 'filingType', type: 'string', example: 'filingType=="RR"' },
+      // These find the filings themselves. The person fields of a motion find whole cases.
+      { name: 'filedBy',     type: 'ref',    example: 'filedBy==@<person-uuid>' },
+      { name: 'filedBy->displayName', type: 'string', example: 'filedBy->displayName=="Smith"' },
+      { name: 'filedOn',     type: 'date',   example: 'filedOn==2026-04-15' },
+      { name: 'filedAfter',  type: 'date',   example: 'filedAfter>=2026-04-01' },
+      { name: 'filedBefore', type: 'date',   example: 'filedBefore<=2026-04-30' },
     ],
   },
   {

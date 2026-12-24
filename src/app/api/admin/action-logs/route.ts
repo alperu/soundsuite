@@ -27,7 +27,8 @@ export async function GET(request: NextRequest) {
     const where: Record<string, unknown> = {};
     if (caseId) where.caseId = caseId;
     if (logType) where.logType = logType;
-    if (status) where.status = status;
+    // One status, or a list with commas.
+    if (status) where.status = status.includes(',') ? { in: status.split(',') } : status;
     if (search) {
       where.OR = [
         { action: { contains: search } },

@@ -144,13 +144,6 @@ export default function PersonaDetailPage() {
         return;
       }
       const body = await res.json().catch(() => null) as Record<string, unknown> | null;
-      if (res.status === 409 && body?.error === 'persona_has_roles') {
-        const n = typeof body.roleCount === 'number' ? body.roleCount : null;
-        showToast(n != null
-          ? `Persona has ${n} role binding${n === 1 ? '' : 's'}. Merge instead.`
-          : 'Persona has role bindings. Merge instead.');
-        return;
-      }
       const msg = typeof body?.message === 'string'
         ? body.message
         : typeof body?.error === 'string'

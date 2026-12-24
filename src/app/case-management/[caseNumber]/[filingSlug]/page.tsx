@@ -277,7 +277,7 @@ export default function FilingDetailPage() {
         isSupplemental: !!filing.isSupplemental,
         supplementalOrder: filing.supplementalOrder ?? null,
       });
-      const filingPatchP = fetch(`/api/cases/${caseId}/filings/${filing.id}`, {
+      const res = await fetch(`/api/cases/${caseId}/filings/${filing.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -287,23 +287,25 @@ export default function FilingDetailPage() {
           volumeNumber: volume,
         }),
       });
-      const tagPatchP = tagPatch
-        ? hsCommit({ id: filing.id, kind: targetEntityKind, patch: tagPatch }).then(grid => {
-            const err = hsGridHasError(grid);
-            if (err) console.warn('Edit filing: entity-tag sync failed:', err);
-            return grid;
-          }).catch(err => {
-            console.warn('Edit filing: entity-tag sync error:', err);
-            return null;
-          })
-        : Promise.resolve(null);
-      const [res] = await Promise.all([filingPatchP, tagPatchP]);
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         console.error('Edit filing failed:', err);
         return;
       }
-      const data = await res.json() as { filing: { slug?: string | null } };
+      // After the PATCH: a new type copies the tags to another row, and a save
+      // of that row at the same time could undo the copy.
+      if (tagPatch) {
+        try {
+          const err = hsGridHasError(await hsCommit({ id: filing.id, kind: targetEntityKind, patch: tagPatch }));
+          if (err) console.warn('Edit filing: entity-tag sync failed:', err);
+        } catch (err) {
+          console.warn('Edit filing: entity-tag sync error:', err);
+        }
+      }
+      const data = await res.json() as { filing: { slug?: string | null }; tagsNotCopied?: string[] };
+      if (data.tagsNotCopied) {
+        alert(`These tags did not move to the new type: ${data.tagsNotCopied.join(', ')}. They come back if you change the type back.`);
+      }
       setShowEditDialog(false);
       window.dispatchEvent(new Event('filings-changed'));
       if (data.filing?.slug && data.filing.slug !== filingSlugParam) {
@@ -491,10 +493,8 @@ export default function FilingDetailPage() {
    * src/app/case-management/[caseNumber]/page.tsx but scopes to a single
    * filingId so the user can fill tags for just the filing they're viewing.
    *
-   * Flow: dryRun=true → if suggestions exist, dryRun=false with auto-accept of
-   * every returned suggestion. Logs both the suggestion run and the apply step
-   * to ActionLog with logType='tag-fill' (same type as the case-wide flow so
-   * audit + revert tooling sees both).
+   * Flow: dryRun=true → show the proposals in the review panel. The user
+   * accepts them there. Logs the run to ActionLog with logType='tag-fill'.
    */
   const handleFillHaystackTags = async () => {
     if (!caseId || !filing || fillTagsLoading) return;
@@ -535,7 +535,7 @@ export default function FilingDetailPage() {
           target,
           status: 'partial',
           detail: scanned !== undefined
-            ? `No candidates detected after scanning ${scanned} chunk(s). Try re-indexing or run AI re-extraction.`
+            ? `No candidates detected after scanning ${scanned} filing(s). Try re-indexing or run AI re-extraction.`
             : `No candidates detected for this filing.`,
           logType: 'tag-fill',
         });
@@ -840,7 +840,7 @@ export default function FilingDetailPage() {
           </div>
         </div>
         {filing.filingDate && (
-          <p className="text-xs text-gray-500 mt-1">Filed: {new Date(filing.filingDate).toLocaleDateString()}</p>
+          <p className="text-xs text-gray-500 mt-1">Filed: {new Date(filing.filingDate).toLocaleDateString(undefined, { timeZone: 'UTC' })}</p>
         )}
         {filing.description && (
           <p className="text-sm text-gray-600 mt-2">{filing.description}</p>

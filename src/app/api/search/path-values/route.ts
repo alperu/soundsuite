@@ -23,6 +23,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireApiAccess } from '@/lib/api/route-guard';
 import { prisma } from '@/lib/db/prisma';
+import { dayOf } from '@/lib/filings/day';
 
 // — Allowlists (kept in sync with boolean-to-fts.ts) —
 const CASE_ATTRS: Record<string, string> = {
@@ -49,6 +50,7 @@ const PERSON_REF_ROOTS = new Set([
   'lawyerRef',
   'clerkRef',
   'reporterRef',
+  'authoredBy',
   // Surface forms (parser aliases also accept these — pickers will pass either)
   'judge',
   'movant',
@@ -56,6 +58,7 @@ const PERSON_REF_ROOTS = new Set([
   'lawyer',
   'clerk',
   'reporter',
+  'filedBy',
 ]);
 
 export interface PathValueOption {
@@ -156,7 +159,7 @@ export async function GET(request: NextRequest) {
         const id = r.id as string;
         const title = (r.title as string) ?? '';
         const ftype = (r.filingType as string | null) ?? '';
-        const date = r.filingDate ? String(r.filingDate).slice(0, 10) : '';
+        const date = dayOf(r.filingDate) ?? '';
         return {
           value: `@${id}`,
           label: title || ftype || id,

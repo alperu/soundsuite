@@ -9,6 +9,7 @@ type M = {
   revisionSeq: number | null; parentMotionId: string | null;
   amendsId: string | null; supersedesId: string | null;
   judgeId: string | null; movantId: string | null; respondentId: string | null;
+  tags?: unknown;
 };
 
 const mk = (over: Partial<M> & { id: string }): M => ({
@@ -31,18 +32,10 @@ jest.mock('../../db/prisma', () => ({
           return Promise.resolve(STORE.filter((m) =>
             ids.includes(m.parentMotionId!) || ids.includes(m.amendsId!) || ids.includes(m.supersedesId!)));
         }
-        // motionsByPerson / relatedMotions: OR of role clauses (+ optional caseId / id not).
-        if (Array.isArray(where?.OR)) {
-          let rows = STORE.filter((m) => where.OR.some((c: any) =>
-            (c.judgeId && m.judgeId === c.judgeId) ||
-            (c.movantId && m.movantId === c.movantId) ||
-            (c.respondentId && m.respondentId === c.respondentId)));
-          if (where.caseId?.in) rows = rows.filter((m) => where.caseId.in.includes(m.caseId));
-          if (where.caseId && typeof where.caseId === 'string') rows = rows.filter((m) => m.caseId === where.caseId);
-          if (where.id?.not) rows = rows.filter((m) => m.id !== where.id.not);
-          return Promise.resolve(rows);
-        }
-        return Promise.resolve([]);
+        // motionsByPerson / relatedMotions: a plain read (+ optional caseId / id not).
+        const { caseId, id } = where ?? {};
+        return Promise.resolve(STORE.filter((m) =>
+          (!caseId || (caseId.in ? caseId.in.includes(m.caseId) : m.caseId === caseId)) && m.id !== id?.not));
       }),
     },
   },
@@ -98,6 +91,18 @@ describe('motionsByPerson', () => {
     expect(ids).toEqual(['m1', 'm2']);
   });
 
+  it('reads the tag in both shapes, and the tag wins over the column', async () => {
+    STORE = [
+      mk({ id: 'text', tags: { movantRef: '@pX' } }),
+      mk({ id: 'object', tags: { judgeRef: { _kind: 'ref', val: 'pX' } } }),
+      mk({ id: 'changed', judgeId: 'pX', tags: { judgeRef: '@other' } }),
+    ];
+    expect((await motionsByPerson('pX')).map((n) => [n.id, n.relation])).toEqual([
+      ['text', 'person is movant'], ['object', 'person is judge'],
+    ]);
+    expect((await motionsByPerson('pX', { maxNodes: 1 })).length).toBe(1);
+  });
+
   it('filters by role', async () => {
     STORE = [mk({ id: 'm1', judgeId: 'pX' }), mk({ id: 'm2', movantId: 'pX' })];
     const ids = (await motionsByPerson('pX', { role: 'judge' })).map((n) => n.id);
@@ -115,6 +120,15 @@ describe('relatedMotions', () => {
     ];
     const ids = (await relatedMotions('seed')).map((n) => n.id);
     expect(ids).toEqual(['sibling']);
+  });
+
+  it('finds them by the tag too', async () => {
+    STORE = [
+      mk({ id: 'seed', tags: { movantRef: '@pX' } }),
+      mk({ id: 'column', movantId: 'pX' }),
+      mk({ id: 'other', tags: { movantRef: '@pY' } }),
+    ];
+    expect(await relatedMotions('seed')).toMatchObject([{ id: 'column', relation: 'same case, shares movant' }]);
   });
 
   it('returns [] when the seed has no judge or movant', async () => {

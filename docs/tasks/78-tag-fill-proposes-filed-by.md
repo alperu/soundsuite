@@ -1,6 +1,6 @@
 # Tag-fill proposes "Filed by", and the user picks the persona
 
-**Status:** Proposed · **Effort:** M · **Priority:** P1 · **Created:** 2026-12-24
+**Status:** Done · **Effort:** M · **Priority:** P1 · **Created:** 2026-12-24
 **Plan:** [`../PLAN-case-tags-and-persona-picker.md`](../PLAN-case-tags-and-persona-picker.md)
 **Depends on:** [71](./71-filed-by-slot-and-ref-names.md), [73](./73-add-form-filed-by-and-filed-on.md) (picker fixes), [75](./75-refuse-a-stale-apply.md), [76](./76-tag-status-for-the-case.md)
 **Related:** [`53-haystack-etl-ops-and-auto-ingest.md`](./53-haystack-etl-ops-and-auto-ingest.md), "Person resolution"
@@ -24,7 +24,7 @@ other. A short name can link to the wrong person.
 | A person proposal carries a name and a possible match | `src/app/api/cases/[id]/fill-haystack-tags/route.ts:125-129` |
 | Two copies of the loose match, both with a limit of 40 points | `src/app/api/cases/[id]/fill-haystack-tags/route.ts:566-599`, `src/lib/tag-fill/extractor.ts:463-494` |
 | A better match by bar number, email and name exists | `src/lib/personas/dedup.ts:80-154` |
-| A persona extractor exists. It reads the first 3 and last 5 pieces, for the caption and the signature block. | `src/lib/personas/extract.ts:183-187`, `:296` |
+| A persona extractor exists. It reads the first 3 and last 5 pieces, for the caption and the signature block. **It gave nothing:** `VectorStore.search` returns no rows for a filter with no query. On a copy of the local table it returned text for 0 of 92 documents. | `src/lib/personas/extract.ts:183-187`, `:296` |
 | It proposes people, and a second route saves the ones the user confirms. It does not set "Filed by". | `src/app/api/personas/extract/route.ts:17-35`, `src/app/api/personas/extract/bulk-confirm/route.ts:55-146` |
 | Auto-ingest saves a name as text, as evidence | `src/lib/haystack/ops/auto-ingest.ts:698-702` |
 
@@ -45,13 +45,25 @@ For filings that auto-ingest handled, use the stored name as a proposal, with no
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Keep one field list and import it in both files. Add `authoredBy`. | ☐ |
-| 2 | Add the question to the model prompt, with an evidence quote. | ☐ |
-| 3 | Give the model the signature block. Today's text may leave it out. Reuse `fetchSignatureAndCaptionChunks` from the persona extractor. Do not write a second one. | ☐ |
-| 4 | Use `findDedupMatches` for proposals. Return up to 3 matches. | ☐ |
-| 5 | Panel: open the picker on any person proposal. Send the chosen person's id. | ☐ |
-| 6 | For `authoredBy`, never link or create a person without a choice by the user. | ☐ |
-| 7 | Offer the stored auto-ingest name as a proposal. Never turn the side word into a person. | ☐ |
+| 1 | Keep one field list and import it in both files. Add `authoredBy`. | Done. `src/lib/tag-fill/fields.ts` |
+| 2 | Add the question to the model prompt, with an evidence quote. | Done. Key `author` |
+| 3 | Give the model the signature block. Today's text may leave it out. Reuse `fetchSignatureAndCaptionChunks` from the persona extractor. Do not write a second one. | Done. Repaired it first: it now reads the rows directly and with no limit. 92 of 92 local documents give text, and 46 hold signature words |
+| 4 | Use `findDedupMatches` for proposals. Return up to 3 matches. | Done. `matchPerson` in `extractor.ts` replaces both loose matches |
+| 5 | Panel: open the picker on any person proposal. Send the chosen person's id. | Done. Buttons: "Use ...", "Pick another", "Create new" |
+| 6 | For `authoredBy`, never link or create a person without a choice by the user. | Done, on the server too: it answers `needs-choice` |
+| 7 | Offer the stored auto-ingest name as a proposal. Never turn the side word into a person. | Done. A name such as "Attorney for Respondent" is refused |
+
+## What changed for the other person tags
+
+The judge, movant, respondent, reporter and clerk tags link by themselves only when one persona has the
+same name. Case, dots and "Hon." do not count. A name that is only alike needs a choice. When nobody is
+alike, an accept still makes a new persona.
+
+## Tests
+
+`fill-haystack-tags/__tests__/authored-by.test.ts`, `src/components/case/__tests__/tag-fill-person-choice.test.tsx`,
+`src/lib/personas/__tests__/signature-chunks.test.ts`. The model answers are invented. No test asks a real
+model, so how often the model finds the right signer is not measured.
 
 ## Risks
 

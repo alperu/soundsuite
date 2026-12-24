@@ -1,6 +1,6 @@
 # The tag panel must save only what the user changed
 
-**Status:** Proposed · **Effort:** S · **Priority:** P0 · **Created:** 2026-12-24
+**Status:** Done 2026-12-24 · **Effort:** S · **Priority:** P0 · **Created:** 2026-12-24
 **Plan:** [`../PLAN-case-tags-and-persona-picker.md`](../PLAN-case-tags-and-persona-picker.md)
 **Depends on:** nothing
 
@@ -39,26 +39,29 @@ A marker that the user turned on or off differs, so it is still sent. Manual cho
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Add a small pure function, for example `changedKeys(record, draft)`. Compare values by content, so a list with the same items counts as equal. | ☐ |
-| 2 | Use it in `handleSave` in `tag-panel.tsx`. Keep the `…Label` rule. | ☐ |
-| 3 | If nothing changed, close edit mode and send nothing. | ☐ |
-| 4 | Tests for the function and for one full save. | ☐ |
+| 1 | Add a small pure function, for example `changedKeys(record, draft)`. Compare values by content, so a list with the same items counts as equal. | ✅ `src/components/case/tag-changes.ts` |
+| 2 | Use it in `handleSave` in `tag-panel.tsx`. Keep the `…Label` rule. | ✅ |
+| 3 | If nothing changed, close edit mode and send nothing. | ✅ |
+| 4 | Tests for the function and for one full save. | ✅ `tag-changes.test.ts`, `tag-panel-save.test.tsx`, `commit-origin.test.ts` |
 
 ## Risks
 
 - **The full save also stored the document link by accident.** For attachments, the read fills in a
   missing `documentId` in its answer only (`src/app/api/haystack/[op]/route.ts:442-467`). After this
-  change the panel no longer writes it. Search for code that reads that column directly before you ship.
+  change the panel no longer writes it. The search found three readers:
+  `src/app/api/haystack/read-grid/route.ts:113` (a `document_id` filter), `src/app/api/personas/extract/route.ts:39-49`
+  and `src/lib/personas/extract.ts:118`. They find nothing on a row with no stored link. Ingestion
+  fills it for new files (`src/lib/tag-fill/fileref-sync.ts`).
 - **Do not remove stored markers in bulk.** Some may be real choices.
 
 ## Acceptance
 
-| Check | Expected | Today |
+| Check | Expected | Now |
 |---|---|---|
-| Load an invented filing whose filer is marked `self`. Change an unrelated tag. Save. | The request holds that one key. No side marker is stored. | Fails |
-| Then change the filer to a person marked `judge`, save, and read again | The side is `courtIssued` | Fails |
+| Load an invented filing whose filer is marked `self`. Change an unrelated tag. Save. | The request holds that one key. No side marker is stored. | Passes; was a failure |
+| Then change the filer to a person marked `judge`, save, and read again | The side is `courtIssued` | Passes; was a failure |
 | Turn a side marker on by hand and save | The marker is stored | Passes; must stay so |
-| Clear a tag and save | The request holds that key with `null`, and the tag is gone | Not tested today |
+| Clear a tag and save | The request holds that key with `null`, and the tag is gone | Passes |
 
 ## Out of scope
 

@@ -18,6 +18,7 @@ import {
   useState,
 } from 'react';
 import { read as haystackRead, gridHasError, type HaysonGrid } from '@/lib/haystack-client';
+import { PersonaCreateModal } from '@/components/personas/persona-create-modal';
 import { pickAnchor } from './popup-anchor';
 
 export type RefTarget =
@@ -71,9 +72,15 @@ export interface RefPickerProps {
    * `caseRef` post-read from `row.caseId`, so filtering after the fetch works.
    */
   scopeCaseId?: string;
+  /**
+   * Person pickers: show the people of this case first. It only groups the list.
+   * It hides nobody, unlike `scopeCaseId`.
+   */
+  caseId?: string;
   /** Current value. For multi, an array of '@<id>' strings. */
   value: string | string[] | null;
-  onChange(next: string | string[] | null): void;
+  /** `pickedName` is the name of the record just picked, when it is known. */
+  onChange(next: string | string[] | null, pickedName?: string): void;
   onClose(): void;
   /** Anchor element rect so the popover can position itself. */
   anchorRect?: DOMRect | null;
@@ -468,6 +475,8 @@ async function fetchResults(
   scopeCaseId: string | undefined,
   q: string,
   signal?: AbortSignal,
+  /** Read this one record instead of the list. */
+  id?: string,
 ): Promise<FetchOutcome> {
   // fileRef picker: route to the case-scoped Document endpoint instead of
   // Haystack /read. Requires a known case context — without scopeCaseId we
@@ -489,14 +498,14 @@ async function fetchResults(
     // motion/doc/motionAttachment/hearing are now case-scoped via scopeFilter
     // (Task #4), so the candidate set is bounded by case size (typically
     // <100). Lift the cap to 200 so all in-case rows fit. Person is global
-    // but small in practice (judges/lawyers per case), 100 is plenty.
+    // and the list shows everyone, so the cap is only a safety limit.
     const fetchLimit =
       refTarget === 'court' ? 400 :
       refTarget === 'motion' || refTarget === 'doc' ||
         refTarget === 'motionAttachment' || refTarget === 'hearing' ? 200 :
-      refTarget === 'person' ? 100 :
+      refTarget === 'person' ? 1000 :
       50;
-    const grid: HaysonGrid = await haystackRead({ filter, limit: fetchLimit });
+    const grid: HaysonGrid = await haystackRead({ filter, id, limit: fetchLimit });
     if (signal?.aborted) {
       return { results: [], unauthorized: false };
     }
@@ -529,7 +538,7 @@ async function fetchResults(
     const mapped = scopedRows.map((r) => labelRow(refTarget, r));
     // Client-side narrow by q so the user can type to filter the cached set.
     const narrowed = q ? mapped.filter((m) => clientSideQueryMatch(m, q)) : mapped;
-    return { results: narrowed.slice(0, 8), unauthorized: false };
+    return { results: narrowed, unauthorized: false };
   } catch (e) {
     if ((e as { name?: string })?.name === 'AbortError') {
       return { results: [], unauthorized: false };
@@ -644,6 +653,7 @@ export function RefPicker({
   personMarker,
   scopeFilter,
   scopeCaseId,
+  caseId,
   value,
   onChange,
   onClose,
@@ -653,7 +663,10 @@ export function RefPicker({
   const excludeKey = (excludeIds ?? []).join(',');
   const [query, setQuery] = useState('');
   const [debounced, setDebounced] = useState('');
-  const [results, setResults] = useState<RefResult[]>([]);
+  const [found, setResults] = useState<RefResult[]>([]);
+  const [casePeople, setCasePeople] = useState<Set<string>>(new Set());
+  /** The name for the create window, or null when that window is closed. */
+  const [creating, setCreating] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [unauthorized, setUnauthorized] = useState(false);
   const [highlight, setHighlight] = useState(0);
@@ -684,6 +697,17 @@ export function RefPicker({
   const toggleCourt = useCallback((id: string) => {
     setActiveCourtId((cur) => (cur === id ? null : id));
   }, []);
+
+  // The people of the case come first. Each group keeps its order by name.
+  const inCase = useMemo(() => found.filter((r) => casePeople.has(r.id)), [found, casePeople]);
+  const results = useMemo(
+    () => (inCase.length ? [...inCase, ...found.filter((r) => !casePeople.has(r.id))] : found),
+    [found, inCase, casePeople],
+  );
+  const typedName = query.trim();
+  const canCreate =
+    refTarget === 'person' && !unauthorized && typedName !== '' && !typedName.startsWith('@') &&
+    !loading && query === debounced;
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const popRef = useRef<HTMLDivElement | null>(null);
@@ -727,10 +751,25 @@ export function RefPicker({
       activeCourtId ?? undefined,
       debounced,
     );
+    // Stored and fresh results take the same path. The cut comes last, so it
+    // never hides a row that the filters would have kept.
+    const show = (all: RefResult[]) => {
+      const excludeSet = new Set(excludeIds ?? []);
+      let rows = all.filter((r) => !excludeSet.has(r.id));
+      if (refTarget === 'person') {
+        if (activeCourtId && courtPersonIds) rows = rows.filter((r) => courtPersonIds.has(r.id));
+        rows = [...rows].sort((a, b) => a.primary.localeCompare(b.primary));
+      } else if (!(refTarget === 'doc' && scopeCaseId)) {
+        // People show in full. The case document list has its own cut.
+        rows = rows.slice(0, 8);
+      }
+      setResults(rows);
+      setHighlight(0);
+    };
     const cached = cacheGet(key);
     if (cached) {
-      setResults(cached);
-      setHighlight(0);
+      setLoading(false);
+      show(cached);
       return;
     }
     const ctl = new AbortController();
@@ -739,16 +778,7 @@ export function RefPicker({
       .then((out) => {
         if (ctl.signal.aborted) return;
         setUnauthorized(out.unauthorized);
-        const excludeSet = new Set(excludeIds ?? []);
-        let filtered = excludeSet.size > 0
-          ? out.results.filter((r) => !excludeSet.has(r.id))
-          : out.results;
-        // Court intersect — only for person picker with an active court chip.
-        if (refTarget === 'person' && activeCourtId && courtPersonIds) {
-          filtered = filtered.filter((r) => courtPersonIds.has(r.id));
-        }
-        setResults(filtered);
-        setHighlight(0);
+        show(out.results);
         // Cache the unfiltered set so a sibling picker without the same
         // exclusion still benefits.
         if (!out.unauthorized) cachePut(key, out.results);
@@ -778,6 +808,21 @@ export function RefPicker({
       aborted = true;
     };
   }, [refTarget]);
+
+  // Load the people of the case. Without them the list still works, in one group.
+  useEffect(() => {
+    if (refTarget !== 'person' || !caseId) return;
+    let aborted = false;
+    fetch(`/api/cases/${encodeURIComponent(caseId.replace(/^@/, ''))}/people`)
+      .then((r) => (r.ok ? r.json() : {}))
+      .then((j: { personIds?: string[] }) => {
+        if (!aborted) setCasePeople(new Set((j.personIds ?? []).map(canonId)));
+      })
+      .catch(() => {});
+    return () => {
+      aborted = true;
+    };
+  }, [refTarget, caseId]);
 
   // Load person ids for selected court (or clear when none).
   useEffect(() => {
@@ -813,10 +858,11 @@ export function RefPicker({
   }, [onClose]);
 
   const select = useCallback(
-    (id: string) => {
+    (id: string, name?: string) => {
       if (!id) return;
       const next = addToValue(value, id, multi);
-      onChange(next);
+      if (name) onChange(next, name);
+      else onChange(next);
       if (multi) {
         setQuery('');
       } else {
@@ -831,6 +877,18 @@ export function RefPicker({
       onChange(removeFromValue(value, id, multi));
     },
     [value, multi, onChange],
+  );
+
+  /** Accept a typed `@id` only when that record exists. */
+  const selectTyped = useCallback(
+    async (id: string) => {
+      if (excludeIds?.includes(id)) return;
+      const out = await fetchResults(refTarget, [], undefined, scopeCaseId, '', undefined, id);
+      const hit = out.results.find((r) => r.id === id);
+      // The user can close the picker while the read runs.
+      if (hit && popRef.current) select(hit.id, hit.primary);
+    },
+    [refTarget, scopeCaseId, excludeIds, select],
   );
 
   const onKey = useCallback(
@@ -857,7 +915,7 @@ export function RefPicker({
       }
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setHighlight((h) => Math.min(results.length - 1, h + 1));
+        setHighlight((h) => Math.min(results.length - (canCreate ? 0 : 1), h + 1));
         return;
       }
       if (e.key === 'ArrowUp') {
@@ -867,16 +925,15 @@ export function RefPicker({
       }
       if (e.key === 'Enter') {
         e.preventDefault();
+        const typed = query.trim();
         const r = results[highlight];
-        if (r) select(r.id);
-        else if (query.trim()) {
-          const typed = query.trim();
-          const id = typed.startsWith('@') ? typed : `@${typed}`;
-          select(id);
-        }
+        // The list can still be the one for the text before this.
+        if (r && clientSideQueryMatch(r, typed)) select(r.id, r.primary);
+        else if (typed.startsWith('@')) void selectTyped(typed);
+        else if (canCreate && highlight === results.length) setCreating(typed);
       }
     },
-    [query, chips, removeChip, unauthorized, results, highlight, select, onClose],
+    [query, chips, removeChip, unauthorized, results, highlight, canCreate, select, selectTyped, onClose],
   );
 
   const placeholderHint = unauthorized
@@ -1037,12 +1094,19 @@ export function RefPicker({
           <ul className="py-1">
             {results.map((r, i) => {
               const isSelected = chips.includes(r.id);
+              const heading = inCase.length === 0 ? null
+                : i === 0 ? 'In this case'
+                : i === inCase.length ? 'Everyone else'
+                : null;
               return (
               <li key={r.id + i}>
+                {heading && (
+                  <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold text-gray-500">{heading}</div>
+                )}
                 <button
                   type="button"
                   onMouseEnter={() => setHighlight(i)}
-                  onClick={() => select(r.id)}
+                  onClick={() => select(r.id, r.primary)}
                   className={`w-full text-left px-2 py-1 flex flex-col gap-0.5 ${
                     i === highlight ? 'bg-blue-50' : isSelected ? 'bg-emerald-50' : 'hover:bg-gray-50'
                   }`}
@@ -1084,6 +1148,18 @@ export function RefPicker({
             })}
           </ul>
         )}
+        {canCreate && (
+          <button
+            type="button"
+            onMouseEnter={() => setHighlight(results.length)}
+            onClick={() => setCreating(typedName)}
+            className={`w-full text-left px-2 py-1.5 text-[12px] text-blue-700 border-t border-gray-100 truncate ${
+              highlight === results.length ? 'bg-blue-50' : 'hover:bg-gray-50'
+            }`}
+          >
+            {`Create "${typedName}"`}
+          </button>
+        )}
       </div>
 
       {/* Footer hint */}
@@ -1091,6 +1167,22 @@ export function RefPicker({
         <span>↑/↓ navigate · Enter add · Esc close</span>
         {multi && <span>multi-select</span>}
       </div>
+
+      {/* Inside this element, so a click in the window is not a click outside the picker. */}
+      {creating !== null && (
+        <PersonaCreateModal
+          open
+          initialName={creating}
+          onClose={() => {
+            setCreating(null);
+            inputRef.current?.focus();
+          }}
+          onCreated={(p, existed) => {
+            if (!existed) RESULT_CACHE.clear(); // The stored lists do not have the new person.
+            select(canonId(p.id), p.displayName);
+          }}
+        />
+      )}
     </div>
   );
 }

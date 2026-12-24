@@ -129,9 +129,9 @@ export async function loadScopeCases(
     refsByFiling.set(attachment.id, shadow ? { ...shadow, ...own } : own);
   }
 
-  // `Filing.filingDate` is null across the corpus, so the date the tag panel
-  // recorded is the only one there is. The column stays authoritative where
-  // it is populated; the attachment wins over its shadow motion.
+  // A save writes the filed date to `Filing.filingDate` and to the tag. Old
+  // rows can hold only the tag, so read it where the column is empty. The
+  // attachment wins over its shadow motion.
   const filedOnByFiling = new Map<string, string>();
   for (const motion of motions) {
     const filedOn = filedOnFromTags(motion.tags);

@@ -1,6 +1,6 @@
 # One "Filed by" slot on every filing type
 
-**Status:** Proposed · **Effort:** S · **Priority:** P0 · **Created:** 2026-12-24
+**Status:** Done 2026-12-24 · **Effort:** S · **Priority:** P0 · **Created:** 2026-12-24
 **Plan:** [`../PLAN-case-tags-and-persona-picker.md`](../PLAN-case-tags-and-persona-picker.md)
 **Depends on:** nothing
 
@@ -41,32 +41,32 @@ an optional `label` to `TagSpec`, and show "Filed by" wherever the panel shows t
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Add `authoredBy: Ref?` to Motion in `specs.xeto`, in `types.ts`, and in the motion block of `tag-spec.ts`. Check if the Xeto library needs a build step (*diagnosed, not verified*). | ☐ |
-| 2 | Read it in `refsFromMotion`. Count it as a person in `missingForMotion` (`connectivity.ts:197-203`). | ☐ |
-| 3 | Add `label?: string` to `TagSpec` and set "Filed by" on each filing-type `authoredBy` row. Show it in the panel. | ☐ |
-| 4 | Add the ten missing names to `REF_TARGET_TABLE`. | ☐ |
-| 5 | In `inferPersonMarker`: `signedBy` gives judge, `clerkRef` gives court clerk, `reporterRef` and `reporter` give court reporter. | ☐ |
-| 6 | In `deriveOrigin`, read the tag first and the column second. | ☐ |
-| 7 | Correct the help text that says ingestion fills `authoredBy` (`tag-spec.ts:1080`). No code does that. | ☐ |
+| 1 | Add `authoredBy: Ref?` to Motion in `specs.xeto`, in `types.ts`, and in the motion block of `tag-spec.ts`. Check if the Xeto library needs a build step. | ✅ No build step: the namespace reads `src/xeto` at start, and `scripts/xeto-smoke.mjs` passes 6 of 6 |
+| 2 | Read it in `refsFromMotion`. Count it as a person in `missingForMotion` (`connectivity.ts:197-203`). | ✅ |
+| 3 | Add `label?: string` to `TagSpec` and set "Filed by" on each filing-type `authoredBy` row. Show it in the panel. | ✅ Five rows; the event type keeps its own name |
+| 4 | Add the ten missing names to `REF_TARGET_TABLE`. | ✅ |
+| 5 | In `inferPersonMarker`: `signedBy` gives judge, `clerkRef` gives court clerk, `reporterRef` and `reporter` give court reporter. | ✅ |
+| 6 | In `deriveOrigin`, read the tag first and the column second. | ✅ |
+| 7 | Correct the help text that says ingestion fills `authoredBy` (`tag-spec.ts:1080`). No code does that. | ✅ |
 
 ## Risks
 
 - **A motion with only "Filed by" set stops counting as unconnected** (`connectivity.ts:162-165`).
   Attachments already work this way.
 - **`reporter` and `parties` are common words.** Check that no other record type stores plain text under
-  them before you add them.
+  them before you add them. Checked on the local data: no row of any type holds either name.
 - **Two names for one role:** the transcript type says `reporter`; the Reporter's Record says
   `reporterRef` (`tag-spec.ts:1430`, `:1291`). Do not rename either here. Add both to the list.
 
 ## Acceptance
 
-| Check | Expected | Today |
+| Check | Expected | Now |
 |---|---|---|
-| New test: every row in `tag-spec.ts` with a `refTarget` is in `REF_TARGET_TABLE` | Passes | Fails, with at least the ten names above |
-| New test: `refsFromMotion` on an invented row with `authoredBy` | Returns it | Fails |
-| Set "Filed by" on an invented motion to a person marked `self`, then read it | The name shows, and the side is `selfFiled` | Fails: the panel has no such row |
-| Invented row with column = person A and tag = person B | The panel, the scope graph and the side all use B | Fails for the side |
-| An invented order with `signedBy` set, after a reload | Shows the person's name | Fails |
+| New test: every row in `tag-spec.ts` with a `refTarget` is in `REF_TARGET_TABLE` | Passes | Passes; was a failure |
+| New test: `refsFromMotion` on an invented row with `authoredBy` | Returns it | Passes; was a failure |
+| Set "Filed by" on an invented motion to a person marked `self`, then read it | The name shows, and the side is `selfFiled` | Passes; the panel had no such row |
+| Invented row with column = person A and tag = person B | The panel, the scope graph and the side all use B | Passes; the side was wrong |
+| An invented order with `signedBy` set, after a reload | Shows the person's name | Passes; was a failure |
 
 ## Out of scope
 

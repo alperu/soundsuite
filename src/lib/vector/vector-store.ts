@@ -184,7 +184,7 @@ export function dimensionMismatchError(queryDim: number, storedDim: number): Err
 }
 
 /** How long an old table version stays readable after a newer one replaces it. */
-const VERSION_GRACE_MS = 24 * 60 * 60 * 1000;
+const VERSION_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 /**
  * LanceDB takes the age limit from the end of its work, not from the call, so
  * the limit moves forward by the time the work takes. This covers that.
@@ -925,19 +925,30 @@ export class VectorStore {
    * query. Used by code paths that just want to read the indexed text (e.g.
    * tag-fill extractor) — `search()` requires either a vector or FTS input
    * and returns [] otherwise. This method bypasses that constraint.
+   *
+   * A failed read gives [], as if the document had no text. Pass `strict` to
+   * get the error instead. `pages` limits the read to those pages.
    */
-  async findByDocument(documentId: string, limit = 60): Promise<SearchResult[]> {
-    if (!this.db || !this.table) return [];
+  async findByDocument(
+    documentId: string,
+    limit = 60,
+    { strict = false, pages }: { strict?: boolean; pages?: number[] } = {},
+  ): Promise<SearchResult[]> {
+    if (!this.db || !this.table) {
+      if (strict) throw new Error('the chunk table is not open');
+      return [];
+    }
     try {
       await this.refresh();
       const rows = await this.table
         .query()
-        .where(`document_id = ${sqlText(documentId)}`)
+        .where(`document_id = ${sqlText(documentId)}${pages ? ` AND page_number IN (${pages.join(', ')})` : ''}`)
         .limit(limit)
         .toArray();
       return rows.map((r) => this.rowToSearchResult(r));
     } catch (error) {
       console.warn(`[VectorStore] findByDocument(${documentId}) failed: ${error instanceof Error ? error.message : String(error)}`);
+      if (strict) throw error;
       return [];
     }
   }

@@ -154,6 +154,8 @@ Motion: Amendable {
   motionRef:      Ref?
   subMotion:      Marker?
   motionType:     Str?
+  // Who filed it. Tags only: Motion has no such column.
+  authoredBy:     Ref?
   judgeRef:       Ref?
   movantRef:      Ref?
   respondentRef:  Ref?

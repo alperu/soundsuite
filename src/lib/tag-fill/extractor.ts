@@ -16,21 +16,13 @@ import { completeAI, AIMessage } from '@/lib/ai/ai-provider';
 import { AIProviderKey } from '@/lib/ai/models';
 import { AppConfig } from '@/lib/db/config';
 import { classifyFilingEntityKind } from '@/lib/filings/classify-entity-kind';
-
-/**
- * Allowed haystack tag fields. Mirrored from the route file so this module
- * stays free of route-side imports (Next.js bundles route files differently).
- */
-export type HaystackTagField =
-  | 'filedOn'
-  | 'receivedOn'
-  | 'judgeRef'
-  | 'movantRef'
-  | 'respondentRef'
-  | 'reporterRef'
-  | 'fileRef'
-  | 'signedOn'
-  | 'clerkRef';
+import { dayOf } from '@/lib/filings/day';
+import { recoverTagObject } from '@/lib/haystack/refs';
+import { fetchSignatureAndCaptionChunks } from '@/lib/personas/extract';
+import { findDedupMatches } from '@/lib/personas/dedup';
+import { normalizeName } from '@/lib/personas/regex-patterns';
+import { edgePages, type PageText } from './filed-on';
+import type { HaystackTagField } from './fields';
 
 // ─── kind → Prisma model name ────────────────────────────────────────────────
 //
@@ -81,6 +73,8 @@ export interface ResolvedFilingTarget {
   row: Record<string, unknown> | null;
   /** Primary Document id (largest text + filingId match), or null. */
   primaryDocumentId: string | null;
+  /** Pages of that Document, null when not known. */
+  pageCount: number | null;
   /** Filing.filingType — passed to the LLM prompt for context. */
   filingType: string;
 }
@@ -88,6 +82,7 @@ export interface ResolvedFilingTarget {
 export interface ExtractedFields {
   filedOn?: string | null;
   receivedOn?: string | null;
+  author?: { name: string; barNumber?: string; email?: string; evidenceQuote?: string } | null;
   judge?: { name: string; confidence?: 'high' | 'medium' | 'low'; evidenceQuote?: string } | null;
   movant?: { name: string; evidenceQuote?: string } | null;
   respondent?: { name: string; evidenceQuote?: string } | null;
@@ -118,7 +113,6 @@ export async function loadFilingTargets(
   const filings = await (prisma as any).filing.findMany({
     where,
     select: { id: true, title: true, filingType: true },
-    take: 50,
   });
 
   const targets: ResolvedFilingTarget[] = [];
@@ -140,6 +134,7 @@ export async function loadFilingTargets(
     // proxy for "main filing PDF" vs. small attachments). Tie-break by most
     // recently updated.
     let primaryDocumentId: string | null = null;
+    let pageCount: number | null = null;
     try {
       const docs = await (prisma as any).document.findMany({
         where: { filingId: f.id },
@@ -156,6 +151,7 @@ export async function loadFilingTargets(
         });
         primaryDocumentId = docs[0].id;
       }
+      pageCount = docs[0]?.pageCount || null;
     } catch (err) {
       console.warn(`[tag-fill] loadFilingTargets: document.findMany failed for filing=${f.id}: ${err instanceof Error ? err.message : String(err)}`);
       primaryDocumentId = null;
@@ -168,6 +164,7 @@ export async function loadFilingTargets(
       model,
       row,
       primaryDocumentId,
+      pageCount,
       filingType: f.filingType,
     });
   }
@@ -176,67 +173,110 @@ export async function loadFilingTargets(
 }
 
 // ─── Public: read chunks for a document (cap at ~6000 chars / 12 chunks) ────
+// Throws when the read fails, so a caller can tell that from "no text".
 
 export async function loadChunks(
-  vectorStore: VectorStore | null,
+  vectorStore: VectorStore,
   documentId: string,
   maxChars = 6000,
   maxChunks = 12,
 ): Promise<ChunkExcerpt[]> {
-  if (!vectorStore || !documentId) return [];
-  try {
-    // Direct fetch by documentId — vectorStore.search({filter:{documentId}})
-    // without a vector/text query returns [] (it requires a query to drive
-    // ranking). findByDocument bypasses that and just filters the table.
-    const results = await vectorStore.findByDocument(documentId, 60);
+  // Direct fetch by documentId — vectorStore.search({filter:{documentId}})
+  // without a vector/text query returns [] (it requires a query to drive
+  // ranking). findByDocument bypasses that and just filters the table.
+  const results = await vectorStore.findByDocument(documentId, 60, { strict: true });
 
-    // Prefer chunks containing the highest-signal patterns first; fall back
-    // to natural page order. This keeps the prompt small but biased toward
-    // the lines the audit (§2) flagged as load-bearing.
-    const KEYWORDS = [
-      /\bFILED\b/i,
-      /\bSIGNED\b/i,
-      /\bHonorable\b/i,
-      /\bJudge\s+Presiding\b/i,
-      /Movant'?s/i,
-      /\/s\//,
-      /\bCSR\b/i,
-      /\bOn\s+the\s+\d+(?:st|nd|rd|th)?\s+day\s+of\b/i,
-    ];
-    const scored = results
-      .map((r) => ({
-        text: r.text || '',
-        pageNumber: r.metadata.pageNumber ?? 0,
-        chunkIndex: r.metadata.chunkIndex ?? 0,
-        keywordHits: KEYWORDS.reduce((n, re) => n + (re.test(r.text || '') ? 1 : 0), 0),
-        // The first two pages of a filing carry the caption + cover signature
-        // (high-signal). Bias toward them.
-        coverBias: (r.metadata.pageNumber ?? 99) <= 2 ? 1 : 0,
-      }))
-      .filter((r) => r.text.trim().length > 0);
+  // Prefer chunks containing the highest-signal patterns first; fall back
+  // to natural page order. This keeps the prompt small but biased toward
+  // the lines the audit (§2) flagged as load-bearing.
+  const KEYWORDS = [
+    /\bFILED\b/i,
+    /\bSIGNED\b/i,
+    /\bHonorable\b/i,
+    /\bJudge\s+Presiding\b/i,
+    /Movant'?s/i,
+    /\/s\//,
+    /\bCSR\b/i,
+    /\bOn\s+the\s+\d+(?:st|nd|rd|th)?\s+day\s+of\b/i,
+  ];
+  const scored = results
+    .map((r) => ({
+      text: r.text || '',
+      pageNumber: r.metadata.pageNumber ?? 0,
+      chunkIndex: r.metadata.chunkIndex ?? 0,
+      keywordHits: KEYWORDS.reduce((n, re) => n + (re.test(r.text || '') ? 1 : 0), 0),
+      // The first two pages of a filing carry the caption + cover signature
+      // (high-signal). Bias toward them.
+      coverBias: (r.metadata.pageNumber ?? 99) <= 2 ? 1 : 0,
+    }))
+    .filter((r) => r.text.trim().length > 0);
 
-    scored.sort((a, b) => {
-      const sa = a.keywordHits + a.coverBias;
-      const sb = b.keywordHits + b.coverBias;
-      if (sb !== sa) return sb - sa;
-      if (a.pageNumber !== b.pageNumber) return a.pageNumber - b.pageNumber;
-      return a.chunkIndex - b.chunkIndex;
-    });
+  scored.sort((a, b) => {
+    const sa = a.keywordHits + a.coverBias;
+    const sb = b.keywordHits + b.coverBias;
+    if (sb !== sa) return sb - sa;
+    if (a.pageNumber !== b.pageNumber) return a.pageNumber - b.pageNumber;
+    return a.chunkIndex - b.chunkIndex;
+  });
 
-    const picked: ChunkExcerpt[] = [];
-    let total = 0;
-    for (const r of scored) {
-      if (picked.length >= maxChunks) break;
-      if (total + r.text.length > maxChars && picked.length > 0) break;
-      picked.push({ text: r.text, pageNumber: r.pageNumber, chunkIndex: r.chunkIndex });
-      total += r.text.length;
-    }
-    // Re-sort the chosen ones by page order so the prompt reads naturally.
-    picked.sort((a, b) => a.pageNumber - b.pageNumber || a.chunkIndex - b.chunkIndex);
-    return picked;
-  } catch {
-    return [];
+  const picked: ChunkExcerpt[] = [];
+  let total = 0;
+  for (const r of scored) {
+    if (picked.length >= maxChunks) break;
+    if (total + r.text.length > maxChars && picked.length > 0) break;
+    picked.push({ text: r.text, pageNumber: r.pageNumber, chunkIndex: r.chunkIndex });
+    total += r.text.length;
   }
+  // Re-sort the chosen ones by page order so the prompt reads naturally.
+  picked.sort((a, b) => a.pageNumber - b.pageNumber || a.chunkIndex - b.chunkIndex);
+  return picked;
+}
+
+/** Add the caption and the signature block, which the selection above can leave out. */
+export async function withSignatureBlock(
+  vectorStore: VectorStore,
+  documentId: string,
+  chunks: ChunkExcerpt[],
+): Promise<ChunkExcerpt[]> {
+  const key = (c: { pageNumber: number; chunkIndex: number }) => `${c.pageNumber}:${c.chunkIndex}`;
+  const have = new Set(chunks.map(key));
+  const extra = (await fetchSignatureAndCaptionChunks(documentId, vectorStore)).filter((c) => !have.has(key(c)));
+  return [...chunks, ...extra].sort((a, b) => a.pageNumber - b.pageNumber || a.chunkIndex - b.chunkIndex);
+}
+
+// ─── Public: read the first and last pages of a document ────────────────────
+
+/**
+ * The text of the first and last pages, from the page store. Ingest keeps only
+ * some pages there, so the indexed chunks fill in for a page with no text.
+ */
+export async function loadEdgePages(
+  vectorStore: VectorStore | null,
+  documentId: string,
+  pageCount: number | null,
+): Promise<PageText[]> {
+  const wanted = edgePages(pageCount);
+  const text = new Map<number, string>();
+  try {
+    const rows = await (prisma as any).pageCache.findMany({
+      where: { documentId, pageNumber: { in: wanted } },
+      select: { pageNumber: true, text: true },
+    });
+    for (const r of rows) if (r.text?.trim()) text.set(r.pageNumber, r.text);
+  } catch (err) {
+    console.warn(`[tag-fill] page text of document=${documentId} not read: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const missing = wanted.filter((n) => !text.has(n));
+  if (missing.length > 0 && vectorStore) {
+    // `loadChunks` reads the same table and reports a failure.
+    const chunks = await vectorStore.findByDocument(documentId, 200, { pages: missing }).catch(() => []);
+    chunks.sort((a, b) => (a.metadata.chunkIndex ?? 0) - (b.metadata.chunkIndex ?? 0));
+    for (const c of chunks) {
+      const n = c.metadata.pageNumber ?? 0;
+      if (missing.includes(n)) text.set(n, [text.get(n), c.text].filter(Boolean).join('\n'));
+    }
+  }
+  return [...text].map(([pageNumber, t]) => ({ pageNumber, text: t })).sort((a, b) => a.pageNumber - b.pageNumber);
 }
 
 // ─── Public: build the LLM prompt ────────────────────────────────────────────
@@ -261,6 +301,7 @@ export function buildPrompt(args: {
     `{\n` +
     `  "filedOn":   "YYYY-MM-DD" | null,    // clerk file-stamp date if visible\n` +
     `  "receivedOn":"YYYY-MM-DD" | null,    // separate "received" date if any\n` +
+    `  "author":    { "name": "...", "barNumber": "...", "email": "...", "evidenceQuote": "..." } | null,  // the ONE person who signed or submitted this filing (signature block near the end: "/s/ ...", "Respectfully submitted", "Attorney for ..."). A person, never a side or a firm. If several signed, the first.\n` +
     `  "judge":     { "name": "...", "confidence": "high"|"medium"|"low", "evidenceQuote": "..." } | null,\n` +
     `  "movant":    { "name": "...", "evidenceQuote": "..." } | null,\n` +
     `  "respondent":{ "name": "...", "evidenceQuote": "..." } | null,\n` +
@@ -333,7 +374,7 @@ export async function extractFields(
         provider: sel.provider,
         model: sel.model,
         messages,
-        // The schema below has 6 top-level fields, each up to ~150 tokens of
+        // The schema below has 9 top-level fields, each up to ~150 tokens of
         // payload (name + evidenceQuote). Qwen-class local models can emit
         // 800-1500 tokens of structured JSON. 1024 was clipping responses
         // mid-object → JSON parse failure → zero suggestions returned.
@@ -350,6 +391,15 @@ export async function extractFields(
           properties: {
             filedOn: { type: ['string', 'null'] },
             receivedOn: { type: ['string', 'null'] },
+            author: {
+              type: ['object', 'null'],
+              properties: {
+                name: { type: 'string' },
+                barNumber: { type: 'string' },
+                email: { type: 'string' },
+                evidenceQuote: { type: 'string' },
+              },
+            },
             judge: {
               type: ['object', 'null'],
               properties: {
@@ -434,7 +484,7 @@ function parseJsonLoose(raw: string): ExtractedFields | null {
   return null;
 }
 
-// ─── Public: Person resolution (lookup, else upsert) ─────────────────────────
+// ─── Public: Person lookup and creation ─────────────────────────
 
 const NAME_BLACKLIST = new Set([
   'the court', 'presiding judge', 'judge presiding', 'judge', 'movant',
@@ -460,40 +510,54 @@ export function isLikelyValidName(raw: string | undefined | null): boolean {
 
 export type PersonMarker = 'judge' | 'courtReporter' | 'courtClerk' | null;
 
-export async function resolveOrCreatePerson(
+export interface PersonMatch {
+  id: string;
+  displayName: string;
+  score: number;
+}
+
+/** The name without case, dots or a judge's title. */
+const bareName = (name: string) =>
+  normalizeName(name.replace(/\b(?:the\s+)?hon(?:orable|\b\.?)/gi, ' ')).replace(/\./g, '').replace(/\s+/g, ' ').trim();
+
+/**
+ * The people a name can mean. `existingMatch` has the same name, so a save may
+ * link it. `matches` holds up to 3 that are equal or alike, for the user to see.
+ */
+export async function matchPerson(
   name: string,
   marker: PersonMarker,
-): Promise<{ id: string; displayName: string; created: boolean } | null> {
+  more: { barNumber?: string; email?: string } = {},
+): Promise<{ existingMatch: PersonMatch | null; matches: PersonMatch[] }> {
+  const people: Array<{ id: string; displayName: string; email: string | null; barNumber: string | null; tags: unknown }> =
+    await (prisma as any).person.findMany({
+      select: { id: true, displayName: true, email: true, barNumber: true, tags: true },
+    });
+  const equal = people.filter((p) => bareName(p.displayName) === bareName(name));
+  const marked = marker ? equal.filter((p) => recoverTagObject(p.tags)[marker] === true) : [];
+  // Two people with one name: only the user can say which.
+  const one = marked.length === 1 ? marked[0] : equal.length === 1 ? equal[0] : null;
+  const alike = await findDedupMatches({ displayName: name, ...more }, people);
+  return {
+    existingMatch: one && { id: one.id, displayName: one.displayName, score: 1 },
+    matches: alike.map((m) => ({ id: m.personId, displayName: m.displayName, score: m.score })),
+  };
+}
+
+/** A name of a person, not of a side or a firm. */
+export function isPersonName(raw: string | undefined | null): boolean {
+  return isLikelyValidName(raw) &&
+    !/\b(?:attorneys?|counsel|for|court|clerk|petitioners?|respondents?|movants?|plaintiffs?|defendants?|appell(?:ant|ee)s?|firm|llp|pllc)\b/i.test(raw!);
+}
+
+export async function createPerson(
+  name: string,
+  marker: PersonMarker,
+): Promise<{ id: string; displayName: string } | null> {
   if (!isLikelyValidName(name)) return null;
   const cleanName = name.trim();
 
-  // Case-insensitive substring match — prefer rows that already carry the
-  // expected intrinsic marker.
-  const allCandidates: Array<{ id: string; displayName: string; tags: any }> =
-    await (prisma as any).person.findMany({
-      where: { displayName: { contains: cleanName.split(/\s+/)[0] } },
-      take: 25,
-    });
-
-  const lowerName = cleanName.toLowerCase();
-  const ranked = allCandidates
-    .map((p) => {
-      const tags = (p.tags ?? {}) as Record<string, unknown>;
-      const dn = (p.displayName ?? '').toLowerCase();
-      let score = 0;
-      if (dn === lowerName) score += 100;
-      else if (dn.includes(lowerName) || lowerName.includes(dn)) score += 40;
-      if (marker && tags[marker] === true) score += 20;
-      return { p, score };
-    })
-    .filter((r) => r.score >= 40)
-    .sort((a, b) => b.score - a.score);
-
-  if (ranked.length > 0) {
-    return { id: ranked[0].p.id, displayName: ranked[0].p.displayName, created: false };
-  }
-
-  // No match — upsert. Markers per audit §2.7 / brief §3e:
+  // Markers per audit §2.7 / brief §3e:
   //   judge   → { person: true, judge: true }
   //   reporter→ { person: true, courtReporter: true }
   //   else    → { person: true }   (movant / respondent are contextual)
@@ -506,10 +570,10 @@ export async function resolveOrCreatePerson(
     const created = await (prisma as any).person.create({
       data: { displayName: cleanName, tags },
     });
-    return { id: created.id, displayName: created.displayName, created: true };
+    return { id: created.id, displayName: created.displayName };
   } catch (err) {
     console.warn(
-      `[tag-fill] Person upsert failed name=${JSON.stringify(cleanName)}: ${
+      `[tag-fill] Person create failed name=${JSON.stringify(cleanName)}: ${
         err instanceof Error ? err.message : String(err)
       }`,
     );
@@ -520,8 +584,8 @@ export async function resolveOrCreatePerson(
 // ─── Public: read current value for a target field (column + tags merge) ────
 
 /**
- * Returns the row's effective value for `field`, checking both the explicit
- * column (e.g. Motion.judgeId) and the tags JSON (e.g. tags.judgeRef). Used
+ * Returns the row's effective value for `field`, checking both the tags JSON
+ * (e.g. tags.judgeRef) and the explicit column (e.g. Motion.judgeId). Used
  * to suppress no-op suggestions per advisor guidance.
  */
 export function readCurrentValue(
@@ -529,10 +593,13 @@ export function readCurrentValue(
   field: HaystackTagField,
 ): unknown {
   if (!row) return null;
-  const tags = (row.tags ?? {}) as Record<string, unknown>;
+  // The tag first, then the column: the panel reads them in this order.
+  const tagVal = recoverTagObject(row.tags)[field];
+  if (tagVal != null && tagVal !== '') return tagVal;
 
   // Column-side aliases for the *Ref fields.
   const COLUMN_ALIASES: Partial<Record<HaystackTagField, string[]>> = {
+    authoredBy: ['authoredById'],
     judgeRef: ['judgeId'],
     movantRef: ['movantId'],
     respondentRef: ['respondentId'],
@@ -549,35 +616,33 @@ export function readCurrentValue(
     const v = row[col];
     if (v != null && v !== '') return v;
   }
-  const tagVal = tags[field];
-  if (tagVal != null) return tagVal;
   return null;
 }
 
-/** Cheap structural equality for ref-or-date proposals. */
+/** The bare id in a ref of any shape: `'@x'`, `'x'`, `{val}`, `{id}`. */
+function refId(v: unknown): string | null {
+  const raw = v && typeof v === 'object' ? ((v as any).val ?? (v as any).id) : v;
+  return typeof raw === 'string' && raw ? raw.replace(/^@/, '') : null;
+}
+
+/** Do two values name the same day, or the same record? Any stored shape. */
 export function valuesEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (a == null || b == null) return false;
-  // Ref shape comparison
-  if (typeof a === 'object' && typeof b === 'object') {
-    const ar = (a as any).val ?? (a as any).id;
-    const br = (b as any).val ?? (b as any).id;
-    if (ar && br && String(ar) === String(br)) return true;
-  }
-  // Date string normalisation (ISO prefix)
-  if (typeof a === 'string' && typeof b === 'string') {
-    if (a.slice(0, 10) === b.slice(0, 10)) return true;
-  }
-  // Column value (raw id) vs ref payload
-  if (typeof a === 'string' && typeof b === 'object') {
-    const br = (b as any).val ?? (b as any).id;
-    if (br && String(br) === a) return true;
-  }
-  if (typeof b === 'string' && typeof a === 'object') {
-    const ar = (a as any).val ?? (a as any).id;
-    if (ar && String(ar) === b) return true;
-  }
-  return false;
+  const dayA = dayOf(a);
+  const dayB = dayOf(b);
+  if (dayA && dayB) return dayA === dayB;
+  const idA = refId(a);
+  return idA !== null && idA === refId(b);
+}
+
+/**
+ * Is the stored value still the one that was seen before? Two empty values are
+ * the same. Use it before a write, so a later edit by hand is never replaced.
+ */
+export function unchangedSince(stored: unknown, seen: unknown): boolean {
+  const empty = (v: unknown) => v == null || v === '';
+  return empty(stored) || empty(seen) ? empty(stored) && empty(seen) : valuesEqual(stored, seen);
 }
 
 // ─── Public: pick the best supporting excerpt for a value ────────────────────
@@ -636,8 +701,9 @@ function monthNameToNumber(name: string): string | null {
 // ─── Public: deterministic signedOn detector ─────────────────────────────────
 
 /**
- * Scan up to the first 4 chunks for signature-date patterns common in Texas
- * state-court orders, decrees, and judgments.
+ * Scan up to the first 4 chunks, then each of the last pages, for
+ * signature-date patterns common in Texas state-court orders, decrees, and
+ * judgments.
  *
  * Patterns matched (in priority order):
  *   "SIGNED this 12th day of March, 2026"
@@ -650,8 +716,17 @@ function monthNameToNumber(name: string): string | null {
  */
 export function detectSignedOnDeterministic(
   chunks: ChunkExcerpt[],
+  lastPages: PageText[] = [],
 ): { iso: string; source: string; confidence: 'high' | 'medium' } | null {
-  const scanText = chunks.slice(0, 4).map((c) => c.text).join('\n');
+  // One page at a time, or an open signature line takes the date of the receipt after it.
+  for (const text of [chunks.slice(0, 4).map((c) => c.text).join('\n'), ...lastPages.map((p) => p.text)]) {
+    const found = findSignedOn(text);
+    if (found) return found;
+  }
+  return null;
+}
+
+function findSignedOn(scanText: string): { iso: string; source: string; confidence: 'high' | 'medium' } | null {
   if (!scanText.trim()) return null;
 
   // Pattern 1: "SIGNED this Nth day of Month, YYYY"
@@ -744,7 +819,7 @@ export function detectSignedOnDeterministic(
  *   - "/s/ Firstname Lastname, Deputy/District/County Clerk"
  *
  * Returns { name, source, confidence } on success, null if no match.
- * Caller should still call findExistingPersonMatch for the preview.
+ * Caller should still call matchPerson for the preview.
  */
 export function detectClerkRefDeterministic(
   chunks: ChunkExcerpt[],

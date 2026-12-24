@@ -23,6 +23,7 @@ import { MarkerPicker } from './marker-picker';
 import { MotionTypePicker } from './motion-type-picker';
 import { TagInfoPopover } from './tag-info-popover';
 import { TagRowActions } from './tag-row-actions';
+import { changedKeys } from './tag-changes';
 
 const TAG_PANEL_MIN_WIDTH = 240;
 const TAG_PANEL_MAX_WIDTH = 600;
@@ -287,16 +288,15 @@ export function TagPanel({ entityKind, entityId, entityLabel, onRename, embedded
 
   const handleSave = useCallback(async () => {
     if (!entityKind || !entityId) return;
+    // Send only what the user changed. The rest of the draft holds values the
+    // server worked out for this read, and must not be stored.
+    const patch = changedKeys(record, draft);
+    if (Object.keys(patch).length === 0) {
+      setEditMode(false);
+      return;
+    }
     setSaving(true);
     try {
-      // Strip server-resolved `<refName>Label` siblings — they're read-only
-      // display hints inlined by /api/haystack/read; persisting them would
-      // pollute the tags JSON with stale labels.
-      const patch: HaystackRecord = {};
-      for (const [k, v] of Object.entries(draft)) {
-        if (k.endsWith('Label')) continue;
-        patch[k] = v;
-      }
       const grid = await hsCommit({ id: entityId, kind: entityKind, patch });
       const gridErr = gridHasError(grid);
       if (gridErr) {
@@ -319,7 +319,7 @@ export function TagPanel({ entityKind, entityId, entityLabel, onRename, embedded
     } finally {
       setSaving(false);
     }
-  }, [entityKind, entityId, draft, showToast]);
+  }, [entityKind, entityId, record, draft, showToast]);
 
   const handleCancel = useCallback(() => {
     setDraft(record || {});
@@ -554,7 +554,7 @@ export function TagPanel({ entityKind, entityId, entityLabel, onRename, embedded
                       return (
                         <div key={spec.name} className="flex items-start gap-2 text-[11px]">
                           <div className="flex items-center gap-1 w-28 flex-shrink-0 text-gray-500">
-                            <span className="truncate" title={spec.name}>{spec.name}</span>
+                            <span className="truncate" title={spec.name}>{spec.label ?? spec.name}</span>
                           </div>
                           <div className="flex-1 min-w-0">
                             <MotionTypePicker
@@ -618,6 +618,7 @@ export function TagPanel({ entityKind, entityId, entityLabel, onRename, embedded
           personMarker={inferPersonMarker(pickerFor.spec.name)}
           scopeFilter={inferScopeFilter(pickerFor.spec.name, pickerFor.spec.refTarget as RefTarget | undefined, entityKind, draft, record)}
           scopeCaseId={inferScopeCaseId(pickerFor.spec.refTarget as RefTarget | undefined, draft, record)}
+          caseId={(entityKind === 'case' ? entityId : canonRefId(draft?.caseRef ?? record?.caseRef)) ?? undefined}
           excludeIds={selfExcludeIds(pickerFor.spec.refTarget as RefTarget, entityKind, entityId)}
           value={refValueToPickerValue(
             (editMode ? draft[pickerFor.spec.name] : record?.[pickerFor.spec.name]) as unknown,
@@ -663,10 +664,13 @@ function selfExcludeIds(
 }
 
 /** Infer a sub-marker constraint for person refs from the tag name. */
-function inferPersonMarker(name: string): PersonMarker | undefined {
-  if (name === 'judgeRef' || name === 'judgeRefs') return 'judge';
-  if (name === 'courtClerkRef' || name === 'courtClerkRefs') return 'courtClerk';
-  if (name === 'courtReporterRef' || name === 'courtReporterRefs') return 'courtReporter';
+export function inferPersonMarker(name: string): PersonMarker | undefined {
+  if (name === 'judgeRef' || name === 'judgeRefs' || name === 'signedBy') return 'judge';
+  if (name === 'courtClerkRef' || name === 'courtClerkRefs' || name === 'clerkRef') return 'courtClerk';
+  if (
+    name === 'courtReporterRef' || name === 'courtReporterRefs' ||
+    name === 'reporterRef' || name === 'reporter'
+  ) return 'courtReporter';
   // `plaintiffLawyers` / `defendantLawyers` are attorneys, not the parties
   // themselves — constrain the picker to Person rows carrying the `lawyer`
   // intrinsic marker so the dropdown doesn't surface clients/witnesses.
@@ -943,7 +947,7 @@ function RefRow({
     return (
       <div className="group flex items-start gap-2 text-[11px]">
         <div className="flex items-center gap-1 w-28 flex-shrink-0 text-gray-500">
-          <span className="truncate" title={spec.name}>{spec.name}</span>
+          <span className="truncate" title={spec.name}>{spec.label ?? spec.name}</span>
           <HelpDot spec={spec} onOpen={onInfoOpen} />
         </div>
         <div className="flex-1 min-w-0">
@@ -1044,7 +1048,7 @@ function RefRow({
   return (
     <div className="group flex items-start gap-2 text-[11px]">
       <div className="flex items-center gap-1 w-28 flex-shrink-0 text-gray-500">
-        <span className="truncate" title={spec.name}>{spec.name}</span>
+        <span className="truncate" title={spec.name}>{spec.label ?? spec.name}</span>
         <HelpDot spec={spec} onOpen={onInfoOpen} />
       </div>
       <div className="flex-1 min-w-0">
@@ -1168,7 +1172,7 @@ function ValueRow({
   return (
     <div className="group flex items-start gap-2 text-[11px]">
       <div className="flex items-center gap-1 w-28 flex-shrink-0 text-gray-500">
-        <span className="truncate" title={spec.name}>{spec.name}</span>
+        <span className="truncate" title={spec.name}>{spec.label ?? spec.name}</span>
         <HelpDot spec={spec} onOpen={onInfoOpen} />
       </div>
       <div className="flex-1 min-w-0">

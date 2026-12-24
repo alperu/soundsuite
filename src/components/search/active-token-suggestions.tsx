@@ -391,6 +391,7 @@ const REF_TOKENS = new Set([
   'respondent',
   'clerk',
   'reporter',
+  'filedBy',
   'court', // not in TOKEN_MAP today, but reserved
 ]);
 
@@ -896,6 +897,7 @@ const PATH_ROOT_ALIASES = new Set([
   'respondentRef',
   'clerkRef',
   'reporterRef',
+  'authoredBy',
   'caseRef',
 ]);
 

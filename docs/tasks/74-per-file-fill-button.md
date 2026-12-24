@@ -1,6 +1,6 @@
 # The small "Fill Haystack Tags" button on a file row saves nothing
 
-**Status:** Proposed. *Read in code, not run.* · **Effort:** XS · **Priority:** P1 · **Created:** 2026-12-24
+**Status:** Done 2026-12-24 · **Effort:** XS · **Priority:** P1 · **Created:** 2026-12-24
 **Plan:** [`../PLAN-case-tags-and-persona-picker.md`](../PLAN-case-tags-and-persona-picker.md)
 **Depends on:** nothing
 
@@ -32,11 +32,11 @@ must see a proposal before it is saved.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Replace the apply call with "show these proposals in the panel". Keep saved proposals of other filings, as the filing page does. | ☐ |
-| 2 | If there are no proposals, say so in the log line, as today. | ☐ |
-| 3 | Correct the comment above the function (`[caseNumber]/page.tsx:1354-1356`). | ☐ |
-| 4 | Fix two type errors in this function: `'done'` is not an allowed log status (`[caseNumber]/page.tsx:1382`, `:1404`, against `:23`). | ☐ |
-| 5 | On the filing page, correct "scanned N chunk(s)". The number counts filings (`[filingSlug]/page.tsx:529`, `:537-538`). | ☐ |
+| 1 | Replace the apply call with "show these proposals in the panel". Keep saved proposals of other filings, as the filing page does. | ✅ The tag-fill code of the page is now the hook `src/components/case/use-tag-fill.ts`, so tests can run it |
+| 2 | If there are no proposals, say so in the log line, as today. | ✅ |
+| 3 | Correct the comment above the function (`[caseNumber]/page.tsx:1354-1356`). | ✅ |
+| 4 | Fix two type errors in this function: `'done'` is not an allowed log status (`[caseNumber]/page.tsx:1382`, `:1404`, against `:23`). | ✅ |
+| 5 | On the filing page, correct "scanned N chunk(s)". The number counts filings (`[filingSlug]/page.tsx:529`, `:537-538`). | ✅ |
 
 ## Risks
 
@@ -44,10 +44,10 @@ must see a proposal before it is saved.
 
 ## Acceptance
 
-| Check | Expected | Today |
+| Check | Expected | Now |
 |---|---|---|
-| Press the button on an invented filing with two fake proposals | The panel opens with two rows, and no apply request goes out | Fails: an apply request goes out |
-| The panel already shows another filing's rows | Both sets show | Fails |
+| Press the button on an invented filing with two fake proposals | The panel opens with two rows, and no apply request goes out | Passes; was a failure |
+| The panel already shows another filing's rows | Both sets show | Passes; was a failure |
 
 ## Out of scope
 

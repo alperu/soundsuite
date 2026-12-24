@@ -38,7 +38,7 @@ describe('buildHaystackFilter', () => {
       { key: 'filedBefore', value: '2026-12-31' },
     ]);
     expect(result.filter).toBe(
-      'motionEvent and courtFilingDate>=2026-01-01 and courtFilingDate<=2026-12-31',
+      'filingDate>=2026-01-01 and filingDate<=2026-12-31',
     );
   });
 

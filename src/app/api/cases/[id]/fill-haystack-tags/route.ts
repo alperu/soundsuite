@@ -4,16 +4,22 @@ import { getConfig } from '@/lib/db/config';
 import { VectorStore } from '@/lib/vector/vector-store';
 import { commitEntity } from '@/app/api/haystack/[op]/route';
 import { lancedbPath } from '@/lib/profiles';
+import { dayOf } from '@/lib/filings/day';
 import {
   loadFilingTargets,
   loadChunks,
+  loadEdgePages,
   buildPrompt,
   extractFields,
   pickPrimary,
   pickFallback,
-  resolveOrCreatePerson,
+  matchPerson,
+  createPerson,
+  isPersonName,
+  withSignatureBlock,
   readCurrentValue,
   valuesEqual,
+  unchangedSince,
   pickExcerpt,
   normalizeIsoDate,
   isLikelyValidName,
@@ -21,35 +27,24 @@ import {
   detectClerkRefDeterministic,
   type ChunkExcerpt,
   type ExtractedFields,
+  type PersonMarker,
+  type PersonMatch,
   type ResolvedFilingTarget,
 } from '@/lib/tag-fill/extractor';
+import { HAYSTACK_TAG_FIELDS, type HaystackTagField } from '@/lib/tag-fill/fields';
+import { REF_TARGET_TABLE } from '@/lib/haystack/ref-keys';
+import { recoverTagObject, refValueToId } from '@/lib/haystack/refs';
+import { findFiledDates, lastPages, type FiledDate, type PageText } from '@/lib/tag-fill/filed-on';
+import {
+  checkCaseTags,
+  checkTags,
+  listedTags,
+  type TagCheck,
+  type TagOutcome,
+  type TagReason,
+} from '@/lib/tag-fill/tag-checks';
 
-/**
- * Allowed haystack tag fields that an extractor may suggest for.
- * Keep in sync with the Filing schema and the Phase-2 extractor prompt.
- */
-export type HaystackTagField =
-  | 'filedOn'
-  | 'receivedOn'
-  | 'judgeRef'
-  | 'movantRef'
-  | 'respondentRef'
-  | 'reporterRef'
-  | 'fileRef'
-  | 'signedOn'
-  | 'clerkRef';
-
-export const HAYSTACK_TAG_FIELDS: HaystackTagField[] = [
-  'filedOn',
-  'receivedOn',
-  'judgeRef',
-  'movantRef',
-  'respondentRef',
-  'reporterRef',
-  'fileRef',
-  'signedOn',
-  'clerkRef',
-];
+export type { HaystackTagField };
 
 /**
  * Request body for POST /api/cases/[id]/fill-haystack-tags.
@@ -71,19 +66,26 @@ export interface FillTagsRequest {
    * `personSeed` from the dryRun response, so the commit is deterministic and
    * cheap (no embedding, no extraction).
    *
-   * For person-ref fields the client typically sends `proposedValue: null` +
-   * a `personSeed { name, marker }`; the server resolves-or-creates the Person
-   * at apply-time.
+   * For person-ref fields the client sends the ref of the person the user chose,
+   * or `proposedValue: null` + a `personSeed { name, marker }`. With `create`
+   * the server makes a new Person. Without it, the server links the one person
+   * with that name, or makes one when nobody is alike. `authoredBy` always
+   * needs a ref or `create`.
    */
   accept?: Array<{
     filingId: string;
     field: HaystackTagField;
     proposedValue?: unknown;
-    personSeed?: { name: string; marker: 'judge' | 'courtReporter' | 'courtClerk' | null };
-    /** Optional — used only for the ActionLog `beforeValue`. The server
-     * re-reads the DB row for the authoritative current value before writing. */
+    personSeed?: { name: string; marker: PersonMarker; create?: boolean };
+    /** The stored value the user saw, null when empty. The server writes only
+     * when it is still the stored value. Required when a value is stored. */
     currentValue?: unknown;
   }>;
+  /**
+   * Read the stored rows and run the rules only. Calls no model and writes
+   * nothing, not even a log row. Wins over `dryRun: false`.
+   */
+  rulesOnly?: boolean;
   /** When true, response includes per-filing diagnostics (durationMs, primaryDocumentId, error). */
   debug?: boolean;
 }
@@ -112,21 +114,47 @@ export interface FillTagSuggestion {
   /** Optional excerpt from the indexed text that supports the proposal. */
   sourceExcerpt?: string;
   confidence: 'high' | 'medium' | 'low';
-  /** When set, accepting the suggestion will resolve-or-create a Person with
-   * this name + intrinsic marker, and the resulting id becomes the ref value.
-   * Keeps dryRun writes-free: no Person rows are upserted until the user
-   * explicitly accepts.
+  /** The name that was found. The dry run makes no Person.
    *
-   * `existingMatch` is a non-mutating preview computed at dryRun time: if a
-   * Person row already matches the seed name (case-insensitive substring +
-   * intrinsic marker boost, same scoring as `resolveOrCreatePerson`), the UI
-   * renders "match: <displayName>" instead of "pending create" so the user
-   * sees the existing record rather than thinking a new one will be made. */
+   * `existingMatch` is the one person with the same name. An accept links it.
+   * `matches` holds up to 3 people with an equal or like name, best first. */
   personSeed?: {
     name: string;
-    marker: 'judge' | 'courtReporter' | 'courtClerk' | null;
-    existingMatch?: { id: string; displayName: string; score: number } | null;
+    marker: PersonMarker;
+    existingMatch?: PersonMatch | null;
+    matches?: PersonMatch[];
+    /** The user asked for a new person. */
+    create?: boolean;
   };
+  /** The user must choose the person first. The server refuses it otherwise. */
+  needsChoice?: boolean;
+}
+
+export interface ScannedFiling {
+  filingId: string;
+  filingTitle: string;
+  kind: string;
+  text: 'read' | 'no-text' | 'error';
+}
+
+/** Why an accepted entry was not saved. */
+export type ApplyReason =
+  | 'changed-since-scan'
+  | 'no-current-value'
+  | 'no-value'
+  | 'unknown-field'
+  | 'filing-not-found'
+  | 'needs-choice'
+  | 'person-not-found'
+  | 'person-not-saved'
+  | 'save-failed';
+
+export interface ApplyResult {
+  filingId: string;
+  field: string;
+  /** `skipped`: the stored value is not the one the user saw. */
+  status: 'applied' | 'skipped' | 'failed';
+  reason?: ApplyReason;
 }
 
 /**
@@ -137,8 +165,15 @@ export interface FillTagsResponse {
   /** Number of filings inspected. */
   scanned: number;
   suggestions: FillTagSuggestion[];
+  /** Dry run: one status for each listed tag of each filing. Without
+   * `filingIds`, also the tags of the case record, under the case id. */
+  checks?: TagCheck[];
+  /** Dry run: the filings behind `checks`, and whether their text was read. */
+  filings?: ScannedFiling[];
   /** When dryRun=false, the (filingId, field) pairs that were persisted. */
   applied?: Array<{ filingId: string; field: HaystackTagField; actionLogId: string }>;
+  /** When dryRun=false, one result for each accept[] entry, in order. */
+  results?: ApplyResult[];
   /** Optional info / error message. */
   note?: string;
 }
@@ -167,7 +202,6 @@ export async function POST(
 
     const caseRow = await (prisma as any).case.findUnique({
       where: { id },
-      select: { id: true },
     });
     if (!caseRow) {
       return NextResponse.json({ ok: false, error: 'case_not_found' }, { status: 404 });
@@ -181,23 +215,24 @@ export async function POST(
       // empty body is fine — all fields are optional
     }
 
-    const dryRun = body.dryRun !== false;
+    const rulesOnly = body.rulesOnly === true;
+    const dryRun = rulesOnly || body.dryRun !== false;
     const debug = body.debug === true;
     // fileRef is managed by the ingestion pipeline (Document.filePath +
     // FK on the entity's documentId column). The "Fix paths" toolbar action
     // handles rebases on rename. AI proposals for fileRef were noisy and
     // duplicative — exclude from the default field set. Callers can still
     // request it explicitly via `fields:['fileRef']`.
-    const defaultFields = HAYSTACK_TAG_FIELDS.filter((f) => f !== 'fileRef');
+    const defaultFields: HaystackTagField[] = HAYSTACK_TAG_FIELDS.filter((f) => f !== 'fileRef');
     const requestedFields: HaystackTagField[] = Array.isArray(body.fields) && body.fields.length > 0
-      ? body.fields.filter((f) => HAYSTACK_TAG_FIELDS.includes(f as HaystackTagField))
+      ? body.fields.filter((f) => HAYSTACK_TAG_FIELDS.includes(f))
       : defaultFields;
 
     // ─── Pick AI model (only needed for dryRun; apply path uses no LLM) ────
     const config = await getConfig();
     const primary = pickPrimary(config);
     const fallback = pickFallback(config);
-    if (dryRun && !primary) {
+    if (dryRun && !rulesOnly && !primary) {
       return NextResponse.json(
         {
           ok: false,
@@ -220,6 +255,7 @@ export async function POST(
           scanned: 0,
           suggestions: [],
           applied: [],
+          results: [],
           note: 'dryRun=false but accept[] is empty — no writes performed',
         });
       }
@@ -231,6 +267,7 @@ export async function POST(
       for (const t of targets) targetByFilingId.set(t.filingId, t);
 
       const applied: Array<{ filingId: string; field: HaystackTagField; actionLogId: string }> = [];
+      const results: ApplyResult[] = [];
       const modelTag = primary ? `${primary.provider}:${primary.model}` : 'apply-only';
 
       const writeAttemptLog = async (args: {
@@ -240,6 +277,7 @@ export async function POST(
         beforeValue: unknown;
         afterValue: unknown;
         errorMessage?: string;
+        beforeFilingDate?: string | null;
       }) => {
         return (prisma as any).actionLog.create({
           data: {
@@ -258,6 +296,7 @@ export async function POST(
               suggestionSource: 'ai',
               model: modelTag,
               ...(args.errorMessage ? { errorMessage: args.errorMessage } : {}),
+              ...(args.beforeFilingDate ? { beforeFilingDate: args.beforeFilingDate } : {}),
             }),
           },
         });
@@ -265,21 +304,45 @@ export async function POST(
 
       console.log(`[tag-fill] APPLY case=${id} accepted=${acceptList.length} (no LLM re-run)`);
 
+      /** The people that "Create new" made in this request. One name makes one person. */
+      const made = new Map<string, { id: string }>();
+
       for (const entry of acceptList) {
         const field = entry.field as HaystackTagField;
+        const refuse = (status: 'skipped' | 'failed', reason: ApplyReason) =>
+          results.push({ filingId: entry.filingId, field, status, reason });
         if (!HAYSTACK_TAG_FIELDS.includes(field)) {
           console.warn(`[tag-fill] APPLY rejected ${entry.filingId}::${field}: unknown field`);
+          refuse('failed', 'unknown-field');
           continue;
         }
         const target = targetByFilingId.get(entry.filingId);
         if (!target) {
           console.warn(`[tag-fill] APPLY filing=${entry.filingId} field=${field} → target not found`);
+          refuse('failed', 'filing-not-found');
           continue;
         }
 
-        // Re-read the authoritative current value from the DB. Don't trust the
-        // client's currentValue — it's only used as a hint.
-        const beforeValue = readCurrentValue(target.row, field) ?? null;
+        // Read the row again: the scan can be days old, and an entry before this
+        // one can have changed it. Write only over the value the user saw.
+        let beforeValue: unknown;
+        try {
+          const row = await (prisma as any)[target.model].findUnique({ where: { id: target.filingId } });
+          beforeValue = readCurrentValue(row, field) ?? null;
+        } catch (err) {
+          console.warn(`[tag-fill] APPLY read failed filing=${target.filingId}: ${err instanceof Error ? err.message : String(err)}`);
+          refuse('failed', 'save-failed');
+          continue;
+        }
+        if (!unchangedSince(beforeValue, entry.currentValue)) {
+          const reason = entry.currentValue === undefined ? 'no-current-value' : 'changed-since-scan';
+          console.warn(`[tag-fill] APPLY filing=${target.filingId} field=${field} → ${reason}`);
+          await writeAttemptLog({
+            target, field, status: 'skipped', beforeValue, afterValue: null, errorMessage: reason,
+          }).catch(() => undefined);
+          refuse('skipped', reason);
+          continue;
+        }
 
         // Motion-kind filings carry `fileRef` as a tag-only ref (no
         // `documentId` column on the Motion table). The haystack `commitEntity`
@@ -294,32 +357,57 @@ export async function POST(
             target, field, status: 'failed', beforeValue, afterValue: null,
             errorMessage: 'No proposedValue or personSeed in accept[] entry',
           }).catch(() => undefined);
+          refuse('failed', 'no-value');
           continue;
         }
 
         let afterValue: unknown = entry.proposedValue;
+        const refusePerson = async (reason: ApplyReason) => {
+          console.warn(`[tag-fill] APPLY filing=${target.filingId} field=${field} → ${reason}`);
+          await writeAttemptLog({
+            target, field, status: 'failed', beforeValue, afterValue: null, errorMessage: reason,
+          }).catch(() => undefined);
+          refuse('failed', reason);
+        };
         if (afterValue == null && entry.personSeed) {
-          console.log(`[tag-fill] APPLY resolving person name="${entry.personSeed.name}" marker=${entry.personSeed.marker ?? 'none'}`);
-          const person = await resolveOrCreatePerson(
-            entry.personSeed.name,
-            entry.personSeed.marker,
-          );
+          const { name, marker, create } = entry.personSeed;
+          let person: { id: string } | null = null;
+          if (!create) {
+            const { existingMatch, matches } = await matchPerson(name, marker);
+            if (asksForChoice(field, existingMatch, matches)) {
+              await refusePerson('needs-choice');
+              continue;
+            }
+            person = existingMatch;
+          }
+          const madeKey = `${marker}|${name.trim().toLowerCase()}`;
+          person ??= made.get(madeKey) ?? (await createPerson(name, marker));
           if (!person) {
-            console.warn(`[tag-fill] APPLY personSeed resolve failed filing=${target.filingId} field=${field} name="${entry.personSeed.name}"`);
-            await writeAttemptLog({
-              target, field, status: 'failed', beforeValue, afterValue: null,
-              errorMessage: `Could not resolve or create Person "${entry.personSeed.name}"`,
-            }).catch(() => undefined);
+            await refusePerson('person-not-saved');
             continue;
           }
+          if (create) made.set(madeKey, person);
           afterValue = { _kind: 'ref', val: person.id };
-          console.log(`[tag-fill] APPLY person resolved id=${person.id}`);
+        } else if (REF_TARGET_TABLE[field] === 'Person') {
+          // The proposal can be days old, and a merge deletes people.
+          const chosen = refValueToId(afterValue);
+          if (!chosen || !(await (prisma as any).person.findUnique({ where: { id: chosen }, select: { id: true } }))) {
+            await refusePerson('person-not-found');
+            continue;
+          }
         }
 
         const displayAfter = JSON.stringify(afterValue).slice(0, 80);
         console.log(`[tag-fill] APPLY trying filing="${target.filingTitle}" field=${field} → ${displayAfter}`);
 
         try {
+          // This save also sets Filing.filingDate. Keep the old date for undo
+          // when no tag holds it.
+          const beforeFilingDate = field === 'filedOn' && beforeValue == null
+            ? dayOf((await (prisma as any).filing.findUnique({
+                where: { id: target.filingId }, select: { filingDate: true },
+              }))?.filingDate)
+            : null;
           const commitResult = await commitEntity({
             id: target.filingId,
             kind: target.kind,
@@ -331,13 +419,15 @@ export async function POST(
               target, field, status: 'failed', beforeValue, afterValue,
               errorMessage: `commitEntity rejected: ${commitResult.errGridJson ?? 'unknown'}`,
             }).catch(() => undefined);
+            refuse('failed', 'save-failed');
             continue;
           }
           const log = await writeAttemptLog({
-            target, field, status: 'committed', beforeValue, afterValue,
+            target, field, status: 'committed', beforeValue, afterValue, beforeFilingDate,
           });
           console.log(`[tag-fill] APPLY committed filing=${target.filingId} field=${field} actionLogId=${log.id}`);
           applied.push({ filingId: target.filingId, field, actionLogId: log.id });
+          results.push({ filingId: target.filingId, field, status: 'applied' });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           console.warn(`[tag-fill] APPLY write path failed filing=${target.filingId} field=${field}: ${msg}`);
@@ -345,6 +435,7 @@ export async function POST(
             target, field, status: 'failed', beforeValue, afterValue,
             errorMessage: msg,
           }).catch(() => undefined);
+          refuse('failed', 'save-failed');
         }
       }
 
@@ -355,6 +446,7 @@ export async function POST(
         scanned: targets.length,
         suggestions: [],
         applied,
+        results,
       });
     }
 
@@ -368,6 +460,7 @@ export async function POST(
     // Diagnostic log helper — writes to the same ActionLog table the
     // client polls. Always best-effort; never throws back to caller.
     const writeDiagLog = (target: ResolvedFilingTarget | null, status: string, step: string, detail: Record<string, unknown>) => {
+      if (rulesOnly) return;
       void (prisma as any).actionLog.create({
         data: {
           caseId: id,
@@ -406,25 +499,39 @@ export async function POST(
 
     // ─── Per-filing extraction ─────────────────────────────────────────────
     const suggestions: FillTagSuggestion[] = [];
+    const checks: TagCheck[] = body.filingIds?.length ? [] : checkCaseTags(caseRow);
+    const filings: ScannedFiling[] = [];
     const diagnostics: Array<Record<string, unknown>> = [];
     for (const target of targets) {
       const t0 = Date.now();
       let lastError: string | null = null;
       let suggestionCount = 0;
+      // Ask only for tags that this filing type has.
+      const listed = new Set(listedTags(target.kind).map((s) => s.name));
+      const fields = requestedFields.filter((f) => listed.has(f));
+      let found: FilingFindings;
       try {
-        const perFiling = await suggestForFiling({
+        found = await suggestForFiling({
           target,
           vectorStore,
-          fields: requestedFields,
-          primary: primary!,
+          fields,
+          primary: rulesOnly ? null : primary,
           fallback,
         });
-        suggestionCount = perFiling.length;
-        suggestions.push(...perFiling);
+        suggestionCount = found.suggestions.length;
+        suggestions.push(...found.suggestions);
       } catch (err) {
         lastError = err instanceof Error ? err.message : String(err);
         console.warn(`[tag-fill] filing ${target.filingId} failed: ${lastError}`);
+        found = {
+          suggestions: [],
+          text: 'error',
+          outcomes: new Map(fields.map((f) => [f, { reason: 'scan-failed' }])),
+        };
       }
+      const { filingId, filingTitle, kind } = target;
+      filings.push({ filingId, filingTitle, kind, text: found.text });
+      checks.push(...checkTags({ filingId, kind, row: target.row ?? { id: filingId, caseId: id } }, found.outcomes));
       writeDiagLog(
         target,
         lastError ? 'error' : suggestionCount > 0 ? 'success' : 'partial',
@@ -456,7 +563,7 @@ export async function POST(
         vectorStoreInitialized?: boolean;
         primary?: unknown;
         fallback?: unknown;
-      } = { ok: true, scanned: targets.length, suggestions };
+      } = { ok: true, scanned: targets.length, suggestions, checks, filings };
       if (debug) {
         payload.diagnostics = diagnostics;
         payload.vectorStoreInitialized = vectorStore !== null;
@@ -474,139 +581,84 @@ export async function POST(
   }
 }
 
-/**
- * Run the extractor for ONE filing. Returns a list of suggestions (one per
- * field that the model returned and that differs from current value).
- */
-/**
- * Deterministic `filedOn` detection — runs before the LLM. Two sources:
- *   1. Parent Filing.filingDate (Prisma column) — authoritative when set.
- *   2. File-stamp regex against the first few chunks (clerk's office filing
- *      stamps follow a small set of formats: "FILED <date>", "Filed for
- *      Record on <date>", Texas District-Clerk stamps, etc.).
- *
- * Returns null when no source produces a date. The chunk-regex path returns
- * a `medium` confidence; the DB path returns `high` since it's already
- * authoritative on the Filing record.
- */
-async function detectFiledOnDeterministic(
-  target: ResolvedFilingTarget,
-  chunks: ChunkExcerpt[],
-): Promise<{ iso: string; source: string; confidence: 'high' | 'medium' } | null> {
-  // 1. DB fallback — Filing.filingDate is the canonical value if set.
+interface FilingFindings {
+  suggestions: FillTagSuggestion[];
+  text: ScannedFiling['text'];
+  /** What the look at each requested field gave. */
+  outcomes: Map<string, TagOutcome>;
+}
+
+const SOURCE_LABEL: Record<FiledDate['source'], string> = {
+  stamp: 'court stamp',
+  header: 'e-filing header',
+  receipt: 'e-filing receipt',
+};
+const SOURCE_CONFIDENCE = { stamp: 'high', header: 'medium', receipt: 'low' } as const;
+const sourceOf = (f: FiledDate) => `${SOURCE_LABEL[f.source]}, page ${f.pageNumber}`;
+
+/** The date column of the filing, only when the tag is empty. A set tag is newer
+ * than an old column, and the column can be a copy of an old tag. */
+async function filingDateDay(target: ResolvedFilingTarget): Promise<string | null> {
+  if (readCurrentValue(target.row, 'filedOn') != null) return null;
   try {
     const filing = await (prisma as any).filing.findUnique({
       where: { id: target.filingId },
       select: { filingDate: true },
     });
-    if (filing?.filingDate) {
-      const iso =
-        filing.filingDate instanceof Date
-          ? filing.filingDate.toISOString().slice(0, 10)
-          : String(filing.filingDate).slice(0, 10);
-      return { iso, source: `Filing.filingDate=${iso}`, confidence: 'high' };
-    }
+    return dayOf(filing?.filingDate);
   } catch {
-    /* best-effort — fall through to regex */
+    return null; // best effort: the page text can still have a date
   }
+}
 
-  // 2. Regex over the FULL document. e-Filing systems often put the actual
-  //    file-stamp / submission timestamp on the last page in the eService
-  //    certificate (not the first page), so scanning only the first few
-  //    chunks misses real e-filed motions. Cost is small: the regex scan is
-  //    O(text-length) and bails on first match.
-  //    Order matters: try the most specific patterns first.
-  const stampPatterns: Array<{ re: RegExp; label: string }> = [
-    { re: /\bFiled\s+for\s+Record\s+(?:on\s+)?(\d{1,2}\/\d{1,2}\/\d{4})/i, label: 'Filed for Record' },
-    { re: /\bFiled\s+for\s+Record\s+(?:on\s+)?(\d{4}-\d{2}-\d{2})/i, label: 'Filed for Record' },
-    { re: /\bFILED\s+(?:on\s+)?(\d{1,2}\/\d{1,2}\/\d{4})/i, label: 'FILED' },
-    { re: /\bFILED\s+(?:on\s+)?(\d{4}-\d{2}-\d{2})/i, label: 'FILED' },
-    { re: /\bFILED:\s+(\d{1,2}\/\d{1,2}\/\d{4})/i, label: 'FILED:' },
-    { re: /\bFILED\s+IN\s+THE\s+\w[\w\s]*?\s+(\d{1,2}\/\d{1,2}\/\d{4})/i, label: 'FILED IN' },
-    { re: /\bCourt\s+Filing\s+Date:?\s+(\d{1,2}\/\d{1,2}\/\d{4})/i, label: 'Court Filing Date' },
-    { re: /\bCourt\s+Filing\s+Date:?\s+(\d{4}-\d{2}-\d{2})/i, label: 'Court Filing Date' },
-    // Texas e-filing eService certificate (last-page footer):
-    //   "Timestamp Submitted 5/13/2026 8:48:48 AM ... Status SENT"
-    //   "Status as of 5/13/2026 8:54 AM CST"
-    // The "Timestamp Submitted" form is the actual filer-side submission;
-    // the "Status as of" is the eService roll-up. Prefer Submitted.
-    { re: /Timestamp\s*Submitted\s*(\d{1,2}\/\d{1,2}\/\d{4})/i, label: 'eService Timestamp Submitted' },
-    { re: /Status\s*as\s*of\s*(\d{1,2}\/\d{1,2}\/\d{4})/i, label: 'eService Status as of' },
-    // Texas DC stamp: usually three-line — capture date alongside the
-    // "DISTRICT CLERK" or "Velva L. Price" / "Anne Lorentzen" name nearby.
-    { re: /(\d{1,2}\/\d{1,2}\/\d{4})\s+\d{1,2}:\d{2}\s+[AP]M\s+(?:DISTRICT\s+CLERK|VELVA|ANNE\s+LORENTZEN)/i, label: 'DC stamp' },
-  ];
+/** What a person proposal says about the people it can mean. Writes nothing. */
+async function personProposal(
+  field: HaystackTagField,
+  name: string,
+  marker: PersonMarker,
+  more?: { barNumber?: string; email?: string },
+): Promise<Pick<FillTagSuggestion, 'proposedValue' | 'personSeed' | 'needsChoice'>> {
+  const { existingMatch, matches } = await matchPerson(name, marker, more);
+  return {
+    proposedValue: null,
+    personSeed: { name, marker, existingMatch, matches },
+    ...(asksForChoice(field, existingMatch, matches) && { needsChoice: true }),
+  };
+}
 
-  // Scan all chunks (most documents are <30 chunks; few microseconds).
-  const scanText = chunks.map((c) => c.text).join('\n');
-  if (!scanText.trim()) return null;
+/** "Filed by" is always the user's choice. So is any name that is only alike. */
+const asksForChoice = (field: string, existingMatch: PersonMatch | null, matches: PersonMatch[]) =>
+  field === 'authoredBy' || (!existingMatch && matches.length > 0);
 
-  for (const { re, label } of stampPatterns) {
-    const m = re.exec(scanText);
-    if (!m) continue;
-    const raw = m[1];
-    const iso = normalizeIsoDate(raw);
-    if (!iso) continue;
-    // Pull the surrounding ±60 chars as the source excerpt.
-    const start = Math.max(0, (m.index ?? 0) - 60);
-    const end = Math.min(scanText.length, (m.index ?? 0) + m[0].length + 60);
-    const source = `${label}: …${scanText.slice(start, end).trim().replace(/\s+/g, ' ')}…`;
-    return { iso, source, confidence: 'medium' };
-  }
-
-  return null;
+/** The name that auto-ingest read and stored as text. Its `filedBy` is a side, not a name. */
+function storedAuthor(row: Record<string, unknown> | null): string | null {
+  const etl = recoverTagObject(row?.tags).ssEtl as { author?: unknown } | undefined;
+  const name = typeof etl?.author === 'string' ? etl.author.split(',')[0].trim() : '';
+  return isPersonName(name) ? name : null;
 }
 
 /**
- * Read-only dedup: same scoring as `resolveOrCreatePerson` in
- * `src/lib/tag-fill/extractor.ts`, but without the upsert side-effect. Used
- * at dryRun time so the suggestions panel can preview "this will match
- * existing Person <displayName>" rather than "pending Person create".
+ * Run the rules, then the model, for ONE filing. Returns the suggestions (one
+ * for each value found that is not the stored one), and why each other field
+ * has none. With no `primary`, it runs the rules only.
  */
-async function findExistingPersonMatch(
-  name: string,
-  marker: 'judge' | 'courtReporter' | 'courtClerk' | null,
-): Promise<{ id: string; displayName: string; score: number } | null> {
-  const cleanName = name.trim();
-  if (!cleanName) return null;
-  const firstToken = cleanName.split(/\s+/)[0];
-  if (!firstToken) return null;
-  let candidates: Array<{ id: string; displayName: string; tags: any }> = [];
-  try {
-    candidates = await (prisma as any).person.findMany({
-      where: { displayName: { contains: firstToken } },
-      take: 25,
-    });
-  } catch {
-    return null;
-  }
-  const lowerName = cleanName.toLowerCase();
-  const ranked = candidates
-    .map((p) => {
-      const tags = (p.tags ?? {}) as Record<string, unknown>;
-      const dn = (p.displayName ?? '').toLowerCase();
-      let score = 0;
-      if (dn === lowerName) score += 100;
-      else if (dn.includes(lowerName) || lowerName.includes(dn)) score += 40;
-      if (marker && tags[marker] === true) score += 20;
-      return { p, score };
-    })
-    .filter((r) => r.score >= 40)
-    .sort((a, b) => b.score - a.score);
-  const top = ranked[0];
-  if (!top) return null;
-  return { id: top.p.id, displayName: top.p.displayName, score: top.score };
-}
-
 async function suggestForFiling(args: {
   target: ResolvedFilingTarget;
   vectorStore: VectorStore | null;
   fields: HaystackTagField[];
-  primary: { provider: any; model: string };
+  primary: { provider: any; model: string } | null;
   fallback: { provider: any; model: string } | null;
-}): Promise<FillTagSuggestion[]> {
+}): Promise<FilingFindings> {
   const { target, vectorStore, fields, primary, fallback } = args;
   const out: FillTagSuggestion[] = [];
+  const outcomes = new Map<string, TagOutcome>();
+  const propose = (s: FillTagSuggestion) => {
+    out.push(s);
+    const { currentValue } = s;
+    outcomes.set(s.field, { reason: 'found', status: currentValue == null ? 'proposed' : 'conflict', currentValue });
+  };
+  const same = (field: string, currentValue: unknown) =>
+    outcomes.set(field, { reason: 'same-value', status: 'confirmed', currentValue });
 
   // ─── fileRef — deterministic, NOT AI-extracted (audit §3) ─────────────────
   // For non-Motion kinds where the entity row exposes a documentId column,
@@ -614,8 +666,9 @@ async function suggestForFiling(args: {
   if (fields.includes('fileRef') && target.kind !== 'motion' && target.primaryDocumentId) {
     const current = readCurrentValue(target.row, 'fileRef');
     const proposed = { _kind: 'ref', val: target.primaryDocumentId };
-    if (!valuesEqual(current, proposed)) {
-      out.push({
+    if (valuesEqual(current, proposed)) same('fileRef', current);
+    else {
+      propose({
         filingId: target.filingId,
         filingTitle: target.filingTitle,
         field: 'fileRef',
@@ -629,49 +682,94 @@ async function suggestForFiling(args: {
 
   // If no AI-extractable fields requested, return now.
   let aiFields = fields.filter((f) => f !== 'fileRef');
-  if (aiFields.length === 0) return out;
+
+  // ─── "Filed by", from the name that auto-ingest stored ────────────────────
+  const author = storedAuthor(target.row);
+  if (author && aiFields.includes('authoredBy') && readCurrentValue(target.row, 'authoredBy') == null) {
+    propose({
+      filingId: target.filingId,
+      filingTitle: target.filingTitle,
+      field: 'authoredBy',
+      currentValue: null,
+      ...(await personProposal('authoredBy', author, null)),
+      proposedDisplay: author,
+      sourceExcerpt: `Auto-ingest read this name in the document: ${author}`,
+      confidence: 'medium',
+    });
+    aiFields = aiFields.filter((f) => f !== 'authoredBy');
+  }
+  if (aiFields.length === 0) return { suggestions: out, outcomes, text: target.primaryDocumentId ? 'read' : 'no-text' };
 
   // ─── Load chunks ──────────────────────────────────────────────────────────
   let chunks: ChunkExcerpt[] = [];
-  if (target.primaryDocumentId) {
-    chunks = await loadChunks(vectorStore, target.primaryDocumentId);
+  let noText: TagReason | null = null;
+  if (!target.primaryDocumentId) noText = 'no-document';
+  else if (!vectorStore) noText = 'index-closed';
+  else {
+    try {
+      chunks = await loadChunks(vectorStore, target.primaryDocumentId);
+      if (chunks.length === 0) noText = 'no-text';
+    } catch (err) {
+      console.warn(`[tag-fill] filing=${target.filingId} text read failed: ${err instanceof Error ? err.message : String(err)}`);
+      noText = 'read-failed';
+    }
+  }
+  const text = noText === null ? 'read' : noText === 'index-closed' || noText === 'read-failed' ? 'error' : 'no-text';
+
+  // ─── First and last pages, for the date rules ────────────────────────────
+  // Not the chunks above: those are a short selection made for the model, and
+  // they leave out most stamps.
+  let pages: PageText[] = [];
+  if (target.primaryDocumentId && (aiFields.includes('filedOn') || aiFields.includes('signedOn'))) {
+    pages = await loadEdgePages(vectorStore, target.primaryDocumentId, target.pageCount);
   }
 
   // ─── Deterministic `filedOn` ─────────────────────────────────────────────
   // The LLM is unreliable for date stamps — they're tiny, often in headers,
-  // and the model loses them under longer chunks. Run a regex pass against
-  // the first few chunks AND check the parent Filing.filingDate column. If
-  // we get a date, emit the suggestion now and drop filedOn from the AI
-  // list so the LLM doesn't waste tokens on it.
+  // and the model loses them under longer chunks. When a rule finds a date,
+  // drop filedOn from the AI list, and propose the date when it differs.
   if (aiFields.includes('filedOn')) {
-    const detected = await detectFiledOnDeterministic(target, chunks);
-    if (detected) {
-      const current = readCurrentValue(target.row, 'filedOn');
-      const iso = normalizeIsoDate(detected.iso) ?? detected.iso;
-      if (!valuesEqual(current, iso)) {
-        out.push({
-          filingId: target.filingId,
-          filingTitle: target.filingTitle,
-          field: 'filedOn',
-          currentValue: current ?? null,
-          proposedValue: iso,
-          proposedDisplay: iso,
-          sourceExcerpt: detected.source,
-          confidence: detected.confidence,
-        });
-        aiFields = aiFields.filter((f) => f !== 'filedOn');
-      }
+    const current = readCurrentValue(target.row, 'filedOn');
+    const column = await filingDateDay(target);
+    const dates = column ? [] : findFiledDates(pages, {
+      pageCount: target.pageCount,
+      isRecord: target.kind === 'clerksRecord' || target.kind === 'reportersRecord',
+    });
+    if (dates.some((d) => valuesEqual(current, d.iso))) same('filedOn', current);
+    else if (dates.length > 1) {
+      // Two sources, two dates. The user decides, so there is no proposal.
+      outcomes.set('filedOn', {
+        reason: 'sources-differ',
+        status: 'conflict',
+        currentValue: current ?? null,
+        found: dates.map((d) => ({ value: d.iso, source: sourceOf(d) })),
+      });
+    } else if (column || dates.length === 1) {
+      const iso = column ?? dates[0].iso;
+      propose({
+        filingId: target.filingId,
+        filingTitle: target.filingTitle,
+        field: 'filedOn',
+        currentValue: current ?? null,
+        proposedValue: iso,
+        proposedDisplay: iso,
+        sourceExcerpt: column ? `Filing.filingDate=${iso}` : `${sourceOf(dates[0])}: …${dates[0].excerpt}…`,
+        confidence: column ? 'medium' : SOURCE_CONFIDENCE[dates[0].source],
+      });
     }
+    // Found, so the model has nothing to add, even when nothing changes.
+    if (outcomes.has('filedOn')) aiFields = aiFields.filter((f) => f !== 'filedOn');
   }
 
   // ─── Deterministic `signedOn` ─────────────────────────────────────────────
   if (aiFields.includes('signedOn')) {
-    const detected = detectSignedOnDeterministic(chunks);
+    const detected = detectSignedOnDeterministic(chunks, lastPages(pages, target.pageCount));
     if (detected) {
       const current = readCurrentValue(target.row, 'signedOn');
       const iso = normalizeIsoDate(detected.iso) ?? detected.iso;
-      if (!valuesEqual(current, iso)) {
-        out.push({
+      if (valuesEqual(current, iso)) same('signedOn', current);
+      else {
+        propose({
           filingId: target.filingId,
           filingTitle: target.filingTitle,
           field: 'signedOn',
@@ -681,8 +779,8 @@ async function suggestForFiling(args: {
           sourceExcerpt: detected.source,
           confidence: detected.confidence,
         });
-        aiFields = aiFields.filter((f) => f !== 'signedOn');
       }
+      aiFields = aiFields.filter((f) => f !== 'signedOn');
     }
   }
 
@@ -691,28 +789,37 @@ async function suggestForFiling(args: {
     const detected = detectClerkRefDeterministic(chunks);
     if (detected) {
       const current = readCurrentValue(target.row, 'clerkRef');
-      const existingMatch = await findExistingPersonMatch(detected.name, 'courtClerk');
-      // Bump to high if there's an exact match (score >= 100)
-      const confidence = (existingMatch?.score ?? 0) >= 100 ? 'high' : detected.confidence;
-      out.push({
-        filingId: target.filingId,
-        filingTitle: target.filingTitle,
-        field: 'clerkRef',
-        currentValue: current ?? null,
-        proposedValue: null,
-        proposedDisplay: detected.name,
-        personSeed: { name: detected.name, marker: 'courtClerk', existingMatch },
-        sourceExcerpt: detected.source,
-        confidence,
-      });
+      const proposal = await personProposal('clerkRef', detected.name, 'courtClerk');
+      const existingMatch = proposal.personSeed?.existingMatch;
+      const confidence = existingMatch ? 'high' : detected.confidence;
+      if (valuesEqual(current, existingMatch?.id)) same('clerkRef', current);
+      else {
+        propose({
+          filingId: target.filingId,
+          filingTitle: target.filingTitle,
+          field: 'clerkRef',
+          currentValue: current ?? null,
+          ...proposal,
+          proposedDisplay: detected.name,
+          sourceExcerpt: detected.source,
+          confidence,
+        });
+      }
       aiFields = aiFields.filter((f) => f !== 'clerkRef');
     }
   }
 
-  if (chunks.length === 0 || aiFields.length === 0) {
-    // Without indexed text we can't reliably extract anything else — return
-    // whatever (if anything) the deterministic paths produced.
-    return out;
+  // The rest needs the model. Say why when it does not get that far.
+  const stop = (reason: TagReason): FilingFindings => {
+    for (const f of aiFields) outcomes.set(f, { reason });
+    return { suggestions: out, outcomes, text };
+  };
+  if (aiFields.length === 0) return { suggestions: out, outcomes, text };
+  if (noText) return stop(noText);
+  if (!primary) return stop('not-asked');
+
+  if (aiFields.includes('authoredBy')) {
+    chunks = await withSignatureBlock(vectorStore!, target.primaryDocumentId!, chunks);
   }
 
   // ─── Build prompt + call LLM ──────────────────────────────────────────────
@@ -723,7 +830,7 @@ async function suggestForFiling(args: {
   });
 
   const llmResult = await extractFields(primary, fallback, prompt);
-  if (!llmResult) return out;
+  if (!llmResult) return stop('model-failed');
 
   const data: ExtractedFields = llmResult.data;
 
@@ -737,24 +844,42 @@ async function suggestForFiling(args: {
     });
     if (!proposal) {
       console.log(`[tag-fill] filing=${target.filingId} field=${field} → map returned null (no data or invalid)`);
+      const key = MODEL_KEY[field];
+      const answer = key && data[key];
+      const given = typeof answer === 'object' ? answer?.name : answer;
+      outcomes.set(field, { reason: given ? 'bad-value' : 'not-found' });
       continue;
     }
 
     // For ref fields with a deferred personSeed, proposedValue is intentionally
-    // null at suggest-time (Person upsert happens at apply-time). Skipping via
-    // valuesEqual(null, null)=true would drop every person-ref proposal — and,
-    // on the apply re-run, would silently filter out accepted rows so they
-    // never reach the commit loop.
-    if (!proposal.personSeed && valuesEqual(proposal.proposedValue, proposal.currentValue)) {
+    // null at suggest-time (Person upsert happens at apply-time). Compare the
+    // people it can mean; a name with no match is a new person, so it differs.
+    const { personSeed } = proposal;
+    const found = personSeed ? [personSeed.existingMatch, ...(personSeed.matches ?? [])].map((m) => m?.id) : [proposal.proposedValue];
+    if (found.some((v) => v != null && valuesEqual(v, proposal.currentValue))) {
       console.log(`[tag-fill] filing=${target.filingId} field=${field} → skipped (current==proposed: ${JSON.stringify(proposal.currentValue)})`);
+      outcomes.set(field, { reason: 'model-same-value' });
       continue;
     }
     console.log(`[tag-fill] filing=${target.filingId} field=${field} → suggesting ${JSON.stringify(proposal.proposedValue).slice(0,80)}`);
-    out.push(proposal);
+    propose(proposal);
   }
 
-  return out;
+  return { suggestions: out, outcomes, text };
 }
+
+/** The key that holds each field in the model's answer. */
+const MODEL_KEY: Partial<Record<HaystackTagField, keyof ExtractedFields>> = {
+  filedOn: 'filedOn',
+  receivedOn: 'receivedOn',
+  signedOn: 'signedOn',
+  authoredBy: 'author',
+  judgeRef: 'judge',
+  movantRef: 'movant',
+  respondentRef: 'respondent',
+  reporterRef: 'reporter',
+  clerkRef: 'clerk',
+};
 
 /**
  * Translate one (field, extracted-data) pair into a FillTagSuggestion, including
@@ -799,19 +924,31 @@ async function mapFieldFromExtraction(args: {
         confidence: 'low',
       };
     }
+    case 'authoredBy': {
+      const { name, barNumber, email, evidenceQuote } = data.author ?? {};
+      if (!isPersonName(name)) return null;
+      return {
+        filingId: target.filingId,
+        filingTitle: target.filingTitle,
+        field,
+        currentValue: current,
+        ...(await personProposal(field, name!, null, { barNumber, email })),
+        proposedDisplay: name!,
+        sourceExcerpt: evidenceQuote ?? pickExcerpt(chunks, name),
+        confidence: 'medium',
+      };
+    }
     case 'judgeRef': {
       const name = data.judge?.name;
       if (!isLikelyValidName(name)) return null;
-      const existingMatch = await findExistingPersonMatch(name!, 'judge');
       // Defer Person upsert to apply-time so dryRun stays write-free.
       return {
         filingId: target.filingId,
         filingTitle: target.filingTitle,
         field,
         currentValue: current,
-        proposedValue: null,
+        ...(await personProposal(field, name!, 'judge')),
         proposedDisplay: name!,
-        personSeed: { name: name!, marker: 'judge', existingMatch },
         sourceExcerpt:
           data.judge?.evidenceQuote ?? pickExcerpt(chunks, name),
         confidence: (data.judge?.confidence as 'high' | 'medium' | 'low') ?? 'medium',
@@ -820,16 +957,14 @@ async function mapFieldFromExtraction(args: {
     case 'movantRef': {
       const name = data.movant?.name;
       if (!isLikelyValidName(name)) return null;
-      const existingMatch = await findExistingPersonMatch(name!, null);
       // Movant role is contextual (not intrinsic) — no intrinsic marker.
       return {
         filingId: target.filingId,
         filingTitle: target.filingTitle,
         field,
         currentValue: current,
-        proposedValue: null,
+        ...(await personProposal(field, name!, null)),
         proposedDisplay: name!,
-        personSeed: { name: name!, marker: null, existingMatch },
         sourceExcerpt: data.movant?.evidenceQuote ?? pickExcerpt(chunks, name),
         confidence: 'medium',
       };
@@ -837,15 +972,13 @@ async function mapFieldFromExtraction(args: {
     case 'respondentRef': {
       const name = data.respondent?.name;
       if (!isLikelyValidName(name)) return null;
-      const existingMatch = await findExistingPersonMatch(name!, null);
       return {
         filingId: target.filingId,
         filingTitle: target.filingTitle,
         field,
         currentValue: current,
-        proposedValue: null,
+        ...(await personProposal(field, name!, null)),
         proposedDisplay: name!,
-        personSeed: { name: name!, marker: null, existingMatch },
         sourceExcerpt: data.respondent?.evidenceQuote ?? pickExcerpt(chunks, name),
         confidence: 'medium',
       };
@@ -856,15 +989,13 @@ async function mapFieldFromExtraction(args: {
       const display = data.reporter?.csrNumber
         ? `${name} (CSR ${data.reporter.csrNumber})`
         : name!;
-      const existingMatch = await findExistingPersonMatch(name!, 'courtReporter');
       return {
         filingId: target.filingId,
         filingTitle: target.filingTitle,
         field,
         currentValue: current,
-        proposedValue: null,
+        ...(await personProposal(field, name!, 'courtReporter')),
         proposedDisplay: display,
-        personSeed: { name: name!, marker: 'courtReporter', existingMatch },
         sourceExcerpt: data.reporter?.evidenceQuote ?? pickExcerpt(chunks, name),
         confidence: 'high',
       };
@@ -886,15 +1017,13 @@ async function mapFieldFromExtraction(args: {
     case 'clerkRef': {
       const name = data.clerk?.name;
       if (!isLikelyValidName(name)) return null;
-      const existingMatch = await findExistingPersonMatch(name!, 'courtClerk');
       return {
         filingId: target.filingId,
         filingTitle: target.filingTitle,
         field,
         currentValue: current,
-        proposedValue: null,
+        ...(await personProposal(field, name!, 'courtClerk')),
         proposedDisplay: name!,
-        personSeed: { name: name!, marker: 'courtClerk', existingMatch },
         sourceExcerpt: data.clerk?.evidenceQuote ?? pickExcerpt(chunks, name),
         confidence: 'medium',
       };

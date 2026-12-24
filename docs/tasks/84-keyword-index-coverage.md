@@ -74,14 +74,14 @@ All rows pass now: `scan-for-pattern-current-table.test.ts`, `keyword-index-stat
 
 - `optimize()` also removes old table versions, by age. A version that was the newest one until a moment ago can be
   old by that rule. A test shows a reader that then fails with "Not found". So the code keeps each version that was
-  the newest at any time in the last 24 hours.
+  the newest at any time in the last 7 days.
 - A write at the same moment is safe: 90 adds, updates and deletes gave 0 errors. The update may fail instead, and
   the code tries again later.
 - An update of a row takes it out of the index. So every route that updates rows asks for an index update.
 - If the process stops in the 30 s before an update, nothing asks again until the next write. The warnings show it.
 
 **Decision for the user:** each update rewrites the table (about 570 MB for the local store), and the old files stay
-for 24 hours. The first run also removes all older versions, 1,586 in the local store. LanceDB keeps 7 days by
+for 7 days. The first run also removes all older versions, 1,586 in the local store. LanceDB also keeps 7 days by
 default. The value is `VERSION_GRACE_MS` in `src/lib/vector/vector-store.ts`.
 
 ## Out of scope

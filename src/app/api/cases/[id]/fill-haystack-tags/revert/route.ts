@@ -15,6 +15,7 @@
  *     field:     string,              // e.g. 'filedOn', 'judgeRef'
  *     beforeValue: unknown,           // ISO date / Hayson ref / null
  *     afterValue:  unknown,
+ *     beforeFilingDate?: string,      // Filing.filingDate, when no tag held it
  *     reverted?:   boolean,           // flipped to true after a successful revert
  *   })
  *
@@ -28,12 +29,24 @@
  *                          | 'case_id_mismatch' | 'invalid_detail'
  *                          | 'already_reverted' | 'commit_failed' }
  * 404:    { ok: false, error: 'action_log_not_found' }
+ * 409:    { ok: false, error: 'changed_since_apply' }  the tag no longer holds
+ *         `afterValue`, so someone changed it after the fill
+ *         { ok: false, error: 'person_not_found' }  the person in `beforeValue`
+ *         was merged or deleted since
  * 500:    { ok: false, error: string }
  */
 
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db/prisma';
 import { commitEntity } from '@/app/api/haystack/[op]/route';
+import { classifyFilingEntityKind } from '@/lib/filings/classify-entity-kind';
+import { dayOf } from '@/lib/filings/day';
+import { writeFilingDate } from '@/lib/filings/filed-date';
+import { REF_TARGET_TABLE } from '@/lib/haystack/ref-keys';
+import { refToId } from '@/lib/haystack/refs';
+import { kindToModel, readCurrentValue, unchangedSince } from '@/lib/tag-fill/extractor';
+import { FilingsCacheService } from '@/services/filings-cache';
+import type { HaystackTagField } from '../route';
 
 export const dynamic = 'force-dynamic';
 
@@ -48,6 +61,7 @@ interface TagFillDetail {
   field: string;
   beforeValue: unknown;
   afterValue?: unknown;
+  beforeFilingDate?: string;
   reverted?: boolean;
 }
 
@@ -138,12 +152,34 @@ export async function POST(
       );
     }
 
+    // The type can have changed since. The user sees the row of the type it has now.
+    const filing = await (prisma as any).filing.findUnique({
+      where: { id: detail.filingId },
+      select: { filingType: true },
+    });
+    const kind = filing ? classifyFilingEntityKind(filing.filingType).entityKind : detail.kind;
+
+    // Undo only the value this fill wrote, not a later edit.
+    const model = kindToModel(kind);
+    const row = model ? await (prisma as any)[model].findUnique({ where: { id: detail.filingId } }) : null;
+    if (!unchangedSince(readCurrentValue(row, detail.field as HaystackTagField), detail.afterValue)) {
+      return NextResponse.json({ ok: false, error: 'changed_since_apply' }, { status: 409 });
+    }
+
+    // Do not put back a link to nobody. An old link can read `@person-<id>`.
+    const personId = REF_TARGET_TABLE[detail.field] === 'Person'
+      ? refToId(detail.beforeValue)?.replace(/^person-/, '')
+      : null;
+    if (personId && !(await (prisma as any).person.findUnique({ where: { id: personId }, select: { id: true } }))) {
+      return NextResponse.json({ ok: false, error: 'person_not_found' }, { status: 409 });
+    }
+
     // Write the pre-fill value back onto the filing row via the same
     // commit path the rest of the panel uses. Bypasses any extractor logic
     // — we trust the snapshot captured at apply time.
     const result = await commitEntity({
       id: detail.filingId,
-      kind: detail.kind,
+      kind,
       patch: { [detail.field]: detail.beforeValue },
     });
 
@@ -152,6 +188,14 @@ export async function POST(
         { ok: false, error: 'commit_failed', detail: result.errGridJson },
         { status: 400 },
       );
+    }
+
+    // The save above emptied Filing.filingDate with the tag. Put back the date
+    // that had no tag.
+    const day = detail.field === 'filedOn' && detail.beforeValue == null ? dayOf(detail.beforeFilingDate) : null;
+    if (day) {
+      await writeFilingDate(prisma, detail.filingId, day);
+      await new FilingsCacheService().invalidateCaseFilings(caseId);
     }
 
     // Mark the ActionLog so a second click can't double-revert. We re-stringify

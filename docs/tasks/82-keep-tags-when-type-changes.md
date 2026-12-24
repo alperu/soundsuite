@@ -1,6 +1,6 @@
 # Changing a filing's type must keep its tags
 
-**Status:** Proposed. *Read in code, not run.* · **Effort:** S–M · **Priority:** P2 · **Created:** 2026-12-24
+**Status:** Done, but for the two admin routes below · **Effort:** S–M · **Priority:** P2 · **Created:** 2026-12-24
 **Plan:** [`../PLAN-case-tags-and-persona-picker.md`](../PLAN-case-tags-and-persona-picker.md)
 **Depends on:** [71](./71-filed-by-slot-and-ref-names.md)
 
@@ -38,10 +38,12 @@ transaction. A value already in the new table wins. Keep the old row.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Run the diagnosis. | ☐ |
-| 2 | Add the copy step to the edit route. Use the tag list of the new type to choose the keys. | ☐ |
-| 3 | If the old row has tags that the new type lacks, name them in the answer, so the dialog can warn. | ☐ |
-| 4 | When a change stays in the attachment table, check that the stored kind changes too. | ☐ |
+| 1 | Run the diagnosis. | Done, on a copy of the local database with an invented motion. "Filed by" and "Filed on" were both gone |
+| 2 | Add the copy step to the edit route. Use the tag list of the new type to choose the keys. | Done: `src/lib/filings/keep-tags.ts`, in the transaction of the edit route |
+| 3 | If the old row has tags that the new type lacks, name them in the answer, so the dialog can warn. | Done: `tagsNotCopied`. Both edit dialogs show it. It also names a tag when the new table already had another value |
+| 4 | When a change stays in the attachment table, check that the stored kind changes too. | It did not. It does now, with the kind marker |
+| 5 | Keep a filed date that only the new row has. | Done. Found in review: with no date on the filing and the old row, the copy deleted it |
+| 6 | Write the hearing date of a transcript to the column of a Reporter's Record. | Done. Found in review: as a tag it hid each later edit of the column |
 
 ## Risks
 
@@ -55,6 +57,28 @@ transaction. A value already in the new table wins. Keep the old row.
 | Invented motion with "Filed by" and "Filed on". Change to Notice. | Both show on the notice | Expected to fail; diagnosis confirms |
 | Change it back to Motion | Both still show | Same |
 | Motion with a tag that Notice lacks | The answer names that tag | Fails |
+
+## Facts
+
+- The filed date follows `Filing.filingDate`, so an old row cannot replace a date. If the filing and the row
+  that was left have no date, a date on the new row stays, and the filing takes it.
+- The copy never writes the volume or the supplement. The filing row holds them, and citations read them
+  there.
+- The two edit dialogs sent the filing and the tags at the same time. They now send the tags second, so
+  that save cannot undo the copy.
+- On a copy of the local data, each of the 94 filings went to another table and back: no error, 108 of 127
+  tags kept, the other 19 named, and no type, volume, supplement, date or title changed. 14 rows without a
+  file link got the link to the filing's own document.
+- Tests: `src/app/api/cases/[id]/filings/__tests__/change-type.test.ts`. It has the test that task 101 asks
+  for: a Clerk's Record and a Reporter's Record keep type, volume and supplement after other edits.
+
+## Not done
+
+- Two admin routes also change a type and do not copy tags: `src/app/api/admin/filings/reclassify/route.ts:146`
+  and `src/app/api/admin/filing-types/route.ts:145`.
+- If the user clears a tag under the new type and changes back, the old row shows the tag again.
+  The filed date does this too, unless the same edit clears it. The code cannot tell a cleared date from a
+  date that an older version left behind. The user decides if that is right.
 
 ## Out of scope
 

@@ -154,6 +154,7 @@ export interface MotionTags extends Amendable {
   motionRef?: Ref
   subMotion?: Marker
   motionType: string
+  authoredBy?: Ref
   judgeRef?: Ref
   movantRef?: Ref
   respondentRef?: Ref

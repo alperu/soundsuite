@@ -531,17 +531,17 @@ describe('parseBooleanQuery — refs and aliases (task #53)', () => {
       op: 'TERM',
       value: '2026-01-01',
       phrase: false,
-      path: ['courtFilingDate'],
+      path: ['filingDate'],
       compareOp: '>=',
     });
   });
 
   test('U4c. filedBefore and filedOn aliases', () => {
     expect(ok('filedBefore==2026-01-01').ast).toMatchObject({
-      path: ['courtFilingDate'], compareOp: '<=', value: '2026-01-01',
+      path: ['filingDate'], compareOp: '<=', value: '2026-01-01',
     });
     expect(ok('filedOn==2026-01-01').ast).toMatchObject({
-      path: ['courtFilingDate'], compareOp: '==', value: '2026-01-01',
+      path: ['filingDate'], compareOp: '==', value: '2026-01-01',
     });
   });
 

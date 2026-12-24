@@ -233,6 +233,10 @@ function pickTable(
     lanceWhereClauses.some((c) => c.startsWith('document_type'))
   ) return 'Document'
 
+  // Clauses on the filing (`filedBy`, `filedOn`) → Document. `Case` has no such
+  // column, so the grid would drop the clause and show every case.
+  if (lanceWhereClauses.some((c) => c.startsWith('filing_id'))) return 'Document'
+
   // motionType / motion-specific fields → Motion (motionType maps to
   // document_type in FIELD_RESOLVERS but for the grid we want Motion rows).
   if (fieldsReferenced.includes('motionType')) return 'Motion'
@@ -394,7 +398,7 @@ export async function POST(req: NextRequest) {
       prismaClauses = whereClauses
       // Count resolved IDs across all `case_id IN ('...', ...)` predicates.
       for (const c of whereClauses) {
-        const m = c.match(/case_id (?:NOT )?IN \((.+)\)$/)
+        const m = c.match(/(?:case|filing)_id (?:NOT )?IN \((.+)\)$/)
         if (m) intermediateIds += m[1].split(',').length
       }
     } catch (err) {

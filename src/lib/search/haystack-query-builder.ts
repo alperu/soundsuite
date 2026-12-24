@@ -88,6 +88,7 @@ export const TOKEN_MAP: Record<string, TokenDef> = {
   lawyer: { impliedKind: 'motion', tag: 'lawyerRef', category: 'ref' },
   movant: { impliedKind: 'motion', tag: 'movantRef', category: 'ref' },
   respondent: { impliedKind: 'motion', tag: 'respondentRef', category: 'ref' },
+  filedBy: { tag: 'authoredBy', category: 'ref' },
   clerk: { impliedKind: 'motionEvent', tag: 'clerkRef', category: 'ref' },
   reporter: { impliedKind: 'motionEvent', tag: 'reporterRef', category: 'ref' },
   // Filing ref — picker cascades on the current case== chip(s) (see
@@ -98,8 +99,8 @@ export const TOKEN_MAP: Record<string, TokenDef> = {
 
   // Dates
   hearingDate: { impliedKind: 'motion', tag: 'hearingDate', category: 'date' },
-  filedAfter: { impliedKind: 'motionEvent', tag: 'courtFilingDate', category: 'date', op: '>=' },
-  filedBefore: { impliedKind: 'motionEvent', tag: 'courtFilingDate', category: 'date', op: '<=' },
+  filedAfter: { tag: 'filingDate', category: 'date', op: '>=' },
+  filedBefore: { tag: 'filingDate', category: 'date', op: '<=' },
   dueBefore: { impliedKind: 'motion', tag: 'dueBy', category: 'date', op: '<=' },
   dueAfter: { impliedKind: 'motion', tag: 'dueBy', category: 'date', op: '>=' },
 
@@ -193,6 +194,7 @@ export function personFilterForToken(key: string): string | null {
       return 'person and courtReporter';
     case 'movant':
     case 'respondent':
+    case 'filedBy':
       return 'person';
     default:
       return null;

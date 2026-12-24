@@ -78,6 +78,18 @@ export const REF_TARGET_TABLE: Record<string, 'Case' | 'Motion' | 'MotionAttachm
   // person name (Task #6).
   from: 'Person',
   to: 'Person',
+  // The people and links that only some filing types have. `reporter` is the
+  // transcript type's name for what a Reporter's Record calls `reporterRef`.
+  signedBy: 'Person',
+  affiant: 'Person',
+  notarizedBy: 'Person',
+  servedBy: 'Person',
+  preparedBy: 'Person',
+  reporter: 'Person',
+  parties: 'Person',
+  designatedRef: 'Person',
+  objectionTo: 'MotionAttachment',
+  supplements: 'MotionAttachment',
   courtRef: 'Court',
   hearingRef: 'Hearing',
   fileRef: 'Document',

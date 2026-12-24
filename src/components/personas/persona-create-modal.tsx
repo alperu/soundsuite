@@ -14,8 +14,15 @@ import { MarkerChip } from './persona-chips';
 interface Props {
   open: boolean;
   onClose: () => void;
-  onCreated?: (p: Persona) => void;
+  /** The new person, or with `existed` a likely double that the user chose. */
+  onCreated?: (p: Persona, existed?: boolean) => void;
+  /** The name to start with. */
+  initialName?: string;
 }
+
+type Double = { persona: Persona; reason: string };
+
+const REASON: Record<string, string> = { bar: 'same bar number', email: 'same email' };
 
 interface JurisdictionRow {
   id?: string;
@@ -24,7 +31,7 @@ interface JurisdictionRow {
   displayName?: string;
 }
 
-export function PersonaCreateModal({ open, onClose, onCreated }: Props) {
+export function PersonaCreateModal({ open, onClose, onCreated, initialName = '' }: Props) {
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [barNumber, setBarNumber] = useState('');
@@ -33,17 +40,21 @@ export function PersonaCreateModal({ open, onClose, onCreated }: Props) {
   const [jurisdictions, setJurisdictions] = useState<JurisdictionRow[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The likely doubles of the name, email and bar number as they are now. Null before the check. */
+  const [doubles, setDoubles] = useState<Double[] | null>(null);
 
   // Reset on open
   useEffect(() => {
     if (!open) return;
-    setDisplayName('');
+    setDisplayName(initialName);
     setEmail('');
     setBarNumber('');
     setJurisdiction('');
     setMarkers([]);
     setError(null);
-  }, [open]);
+  }, [open, initialName]);
+
+  useEffect(() => setDoubles(null), [open, displayName, email, barNumber]);
 
   // Load jurisdictions from haystack/read (best effort)
   useEffect(() => {
@@ -80,11 +91,15 @@ export function PersonaCreateModal({ open, onClose, onCreated }: Props) {
         barNumber: barNumber.trim() || null,
         jurisdiction: jurisdiction.trim() || null,
         markers,
+        checkDoubles: doubles === null,
       });
       onCreated?.(p);
       onClose();
     } catch (err) {
-      if (err instanceof PersonasApiError) {
+      const found = err instanceof PersonasApiError && (err.body as { matches?: Double[] } | null)?.matches;
+      if (found) {
+        setDoubles(found);
+      } else if (err instanceof PersonasApiError) {
         setError(err.status === 404 ? 'Personas backend not yet available' : err.message);
       } else {
         setError(err instanceof Error ? err.message : 'Failed to create persona');
@@ -95,7 +110,13 @@ export function PersonaCreateModal({ open, onClose, onCreated }: Props) {
   };
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}
+      onKeyDown={(e) => {
+        // The window can be open over a picker or a form. Close only this one.
+        if (e.key !== 'Escape') return;
+        e.stopPropagation();
+        onClose();
+      }}>
       <form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
@@ -180,6 +201,28 @@ export function PersonaCreateModal({ open, onClose, onCreated }: Props) {
           </div>
         </div>
 
+        {doubles && doubles.length > 0 && (
+          <div className="mt-3 px-3 py-2 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded">
+            <p className="mb-1.5">This person may exist already:</p>
+            {doubles.map(({ persona, reason }) => (
+              <div key={persona.id} className="flex items-center justify-between gap-2 py-0.5">
+                <span className="truncate">
+                  {persona.displayName}
+                  <span className="text-amber-700"> ({REASON[reason] ?? 'a name like this'})</span>
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Use ${persona.displayName}`}
+                  onClick={() => { onCreated?.(persona, true); onClose(); }}
+                  className="shrink-0 px-2 py-0.5 rounded border border-amber-300 bg-white hover:bg-amber-100"
+                >
+                  Use this person
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
         {error && (
           <div className="mt-3 px-3 py-2 text-xs text-red-700 bg-red-50 border border-red-100 rounded">
             {error}
@@ -199,7 +242,7 @@ export function PersonaCreateModal({ open, onClose, onCreated }: Props) {
             disabled={saving}
             className="px-4 py-1.5 text-sm bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50 transition-colors"
           >
-            {saving ? 'Creating…' : 'Create Persona'}
+            {saving ? 'Creating…' : doubles ? 'Create anyway' : 'Create Persona'}
           </button>
         </div>
       </form>
