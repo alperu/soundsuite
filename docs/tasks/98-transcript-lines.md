@@ -18,11 +18,11 @@ also be wrong: a page number at the top of a page can be read as a line number.
 
 | Fact | Where |
 |---|---|
-| Ingest stores a range for the whole chunk, after a check for page numbers | `src/lib/ingestion/ingestion-pipeline.ts:1109-1123` |
+| Ingest stores a range for the whole chunk, after a check for page numbers | `src/lib/ingestion/ingestion-pipeline.ts:1108-1115` |
 | With no stored range, the scan works it out again, with the same check since item 1 | `src/lib/citations/record-citation-input.ts` |
-| The row has no line field | `scan-for-pattern.ts:1362-1389` |
+| The row has no line field | `src/lib/mcp/tools/scan-for-pattern.ts:1327-1354` |
 | `page` is the PDF page | `src/lib/ingestion/pdf-parser.ts:694-700` |
-| A scan over all cases uses a plain citation with no lines | `scan-for-pattern.ts:1264-1267` |
+| A scan over all cases uses a plain citation with no lines | `scan-for-pattern.ts:1263-1266` |
 
 Local copy: 959 of 12,457 transcript chunks have a stored range, and 355 of those cover 20 lines or more. So the
 stored range cannot confirm "lines 10 to 14". On the served store, one row on PDF page 1 came back as line 1.
