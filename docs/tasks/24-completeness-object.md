@@ -1,6 +1,6 @@
 # A machine-readable `completeness` object, so callers stop regex-matching English
 
-**Status:** Proposed · **Effort:** S (`scan_for_pattern`) + M (`query_case_knowledge`) · **Priority:** P0 · **Created:** 2026-09-08
+**Status:** Done for `scan_for_pattern` (2026-12-24, not deployed). Items 7 and 7a (`query_case_knowledge`) are open · **Effort:** S (`scan_for_pattern`) + M (`query_case_knowledge`) · **Priority:** P0 · **Created:** 2026-09-08
 **Report:** [`../MCP-Improvements/REPORT-v12-mcp-surface-for-fast-correct-answers.md`](../MCP-Improvements/REPORT-v12-mcp-surface-for-fast-correct-answers.md) §4a, §6 item 3
 
 Field names, counts and code citations only. No case data.
@@ -217,15 +217,15 @@ is honest, guessing is not.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | **Hoist** `poolCapped`, `fetchLimit`, `pageFills`, `willEscalate`, `provenAbsence` to the `:988-993` declaration block, initialised to `undefined`. Pure refactor — no behaviour change, existing tests must pass untouched. | ☐ |
-| 2 | **Add `completeness` to `ScanForPatternResult`** (`scan-for-pattern.ts:53-86`) and to the return at `:1344-1352`. Keep every existing field and all 15 warnings exactly as they are. | ☐ |
-| 3 | **Count distinct documents actually covered** during a full scan, in `runFullScan` (`:786-806`) where rows are already being read. Under `fts+regex` the honest value is the distinct documents in the candidate pool — label the two cases differently or omit. Do not conflate with returned-row documents. | ☐ |
-| 4 | **Wire the corpus denominators** from [task 23](./23-corpus-status-and-denominators.md): `corpusChunks`, `documentsTotal`. `exhaustive: true` must not be emitted without them once they are available. | ☐ |
-| 5 | **Emit `caveats`** carrying the chunk-boundary limitation while [task 21](./21-chunk-overlap-defect.md) is open. This is the machine-readable form of a known-unsound negative, and it should disappear from the payload the day task 21 lands — not linger as stale prose. | ☐ |
-| 6 | **Add a `completenessVersion` integer** (start at `1`). The whole point is that callers stop guessing; a version lets the shape change later without silently breaking them, which is the exact failure being fixed. | ☐ |
-| 7 | **`query_case_knowledge`: decide scope explicitly.** It has no warnings, cursor or truncation signal to project. Either (a) derive a minimal honest object (`method`, `verified: false`, `rerankApplied` from [task 22](./22-rerank-observability.md), `limit`/`returned`), or (b) emit nothing and document that this tool makes no completeness claim. **Do not emit `exhaustive` from a top-k semantic search** — it is never exhaustive, and a field saying so would be the same over-claim in a new place. | ☐ |
-| 7a | **The bare silent zero — and the thing that actually happens instead.** Audit finding 2026-09-08: `query_case_knowledge` returns a zero with no warning, cursor or denominator. But a follow-up could **not reproduce an empty result at all** — a deliberately absurd query still returned three passages scoring 0.73. Semantic search essentially never returns empty, so the empty case is rarer than it looks and **the real failure mode is worse**: a confident, irrelevant, non-empty result with nothing attached either. Design for that case, not the empty one. A relevance floor, or a `completeness` that reports what the scores actually were, beats a marker for a branch that rarely fires. | ☐ |
-| 8 | **Update the skill.** `skills/soundsuite-mcp/SKILL.md` documents the string-matching method; replace it with the field, and keep one line explaining the warnings remain for humans. | ☐ |
+| 1 | **Hoist** `poolCapped`, `fetchLimit`, `pageFills`, `willEscalate`, `provenAbsence` to the `:988-993` declaration block, initialised to `undefined`. Pure refactor — no behaviour change, existing tests must pass untouched. | ✅ Only `poolCapped`, `provenAbsence` and the new `exhaustiveOverIndex` had to move. No old test changed. |
+| 2 | **Add `completeness` to `ScanForPatternResult`** (`scan-for-pattern.ts:53-86`) and to the return at `:1344-1352`. Keep every existing field and all 15 warnings exactly as they are. | ✅ `src/lib/mcp/scan-completeness.ts`. On every answer, for `pattern` and `patterns`. |
+| 3 | **Count distinct documents actually covered** during a full scan, in `runFullScan` (`:786-806`) where rows are already being read. Under `fts+regex` the honest value is the distinct documents in the candidate pool — label the two cases differently or omit. Do not conflate with returned-row documents. | ✅ Left out on purpose. The tool does not count documents read, and a guess is worse than nothing. `documentsIndexed` says what the index holds. |
+| 4 | **Wire the corpus denominators** from [task 23](./23-corpus-status-and-denominators.md): `corpusChunks`, `documentsTotal`. `exhaustive: true` must not be emitted without them once they are available. | ✅ From `getCorpusDenominator`. The fields keep its names (`indexedChunks`, `coverage`) and add `scope`, because "corpus" would be wrong for one case. |
+| 5 | **Emit `caveats`** carrying the chunk-boundary limitation while [task 21](./21-chunk-overlap-defect.md) is open. This is the machine-readable form of a known-unsound negative, and it should disappear from the payload the day task 21 lands — not linger as stale prose. | ✅ Codes, not sentences. The chunk and page break code is always there: task 21 is open. |
+| 6 | **Add a `completenessVersion` integer** (start at `1`). The whole point is that callers stop guessing; a version lets the shape change later without silently breaking them, which is the exact failure being fixed. | ✅ `completenessVersion: 1`. |
+| 7 | **`query_case_knowledge`: decide scope explicitly.** It has no warnings, cursor or truncation signal to project. Either (a) derive a minimal honest object (`method`, `verified: false`, `rerankApplied` from [task 22](./22-rerank-observability.md), `limit`/`returned`), or (b) emit nothing and document that this tool makes no completeness claim. **Do not emit `exhaustive` from a top-k semantic search** — it is never exhaustive, and a field saying so would be the same over-claim in a new place. | ☐ Needs a decision by the user: (a) or (b). The skill says that this tool makes no such claim. |
+| 7a | **The bare silent zero — and the thing that actually happens instead.** Audit finding 2026-09-08: `query_case_knowledge` returns a zero with no warning, cursor or denominator. But a follow-up could **not reproduce an empty result at all** — a deliberately absurd query still returned three passages scoring 0.73. Semantic search essentially never returns empty, so the empty case is rarer than it looks and **the real failure mode is worse**: a confident, irrelevant, non-empty result with nothing attached either. Design for that case, not the empty one. A relevance floor, or a `completeness` that reports what the scores actually were, beats a marker for a branch that rarely fires. | ☐ Goes with item 7. |
+| 8 | **Update the skill.** `skills/soundsuite-mcp/SKILL.md` documents the string-matching method; replace it with the field, and keep one line explaining the warnings remain for humans. | ✅ The skill names the field first and keeps the sentences for people. |
 
 ## The asymmetry that argues for this task most directly
 
@@ -322,3 +322,5 @@ From the citation-check field report (v18). The object must not repeat claims th
 - Add the page figures from [96](./96-page-coverage.md).
 - Return the object on every answer, with or without rows.
 - A phrase that crosses two chunks or two pages is not found, even by a complete scan. Say so.
+
+All five points are in the object. Each has a test in `scan-for-pattern-completeness.test.ts`.

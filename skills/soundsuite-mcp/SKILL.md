@@ -147,8 +147,25 @@ Recall is **self-reporting**. Every scan result carries:
   "scanned": 25560,           // full-scan only — chunks examined before the page filled
   "truncated": false,         // full-scan only — true if the time box cut the scan short
   "nextCursor": "…",          // present when more may exist; absent when exhausted
+  "completeness": { },        // what the answer covers, for code — see below
   "warnings": [] }
 ```
+
+**Read `completeness` in code. Do not search the English in `warnings[]`.** Its words can change. The object
+is on every answer, with rows or without, and it agrees with the sentences:
+
+| Field | Meaning |
+|---|---|
+| `exhaustiveOverIndex` | The call covered every indexed chunk in scope. `false` when it stopped early, the pool was capped, rows remain, or this is a later page |
+| `provenAbsence` | `exhaustiveOverIndex`, and nothing matched. With `patterns`, none of the phrases: read `status` for each one |
+| `verified` | Each row was checked against the pattern |
+| `scope`, `filter` | `corpus`, `case`, `cases`, or `filter`. With a filter, the figures are for the chunks that it allows |
+| `indexedChunks`, `documentsIndexed`, `documentsTotal`, `coverage` | What the index holds in that scope. `null`: not known, never 0 |
+| `pages` | `pagesTotal`, `pagesWithChunk`, `pagesNoText` (blank, or an image with no text) and `pagesUnexplained` |
+| `caveats` | Codes. `nothing-searched` is not an absence. A phrase over a chunk break or a page break is never found |
+
+The object is new in `scan_for_pattern` 1.15.0 (`completenessVersion: 1`). `query_case_knowledge` has none: a
+search by meaning is never exhaustive.
 
 Scan rows carry `chunkId`, `match`, `matchIn`, `blockType` and `headingPath` alongside the
 citation fields.
@@ -311,8 +328,13 @@ corpus:
 ```
 The scan read all <N> chunks in scope to the end of the table and matched nothing:
 proven absent from the <N> indexed chunks of this case, spanning <a> of <b> documents
-(<p>% indexed); <c> of <d> corpus-wide, <q>%.
+(<p>% indexed); <c> of <d> corpus-wide, <q>%; <g> of <h> pages in the <a> documents of
+this case have no searchable text.
 ```
+
+**The last part counts pages.** "Indexed" means that a document has at least one chunk. Pages with no chunk
+were not searched. `corpus_status` gives the figures for each case, and with `includePageLists: true` it names
+the pages. A page with some text counts as searchable, even if OCR missed the rest of it.
 
 Scoped to several cases it reads *"of these cases"* and sums them; unscoped it omits the
 second half, because it already **is** the corpus. **Quote that clause verbatim.**

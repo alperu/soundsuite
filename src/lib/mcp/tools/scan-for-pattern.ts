@@ -15,6 +15,7 @@ import { attachMotionIds } from '../motion-resolution';
 import { resolveCaseScope, caseScopeFilter, caseScopeIds } from '../case-scope';
 import { escapeLiteral, foldText, foldWithMap, preparePattern, tolerantSource } from '../text-match';
 import { getCorpusDenominator, provenAbsenceClause } from '../corpus-denominator';
+import { scanCompleteness, type ScanCompleteness } from '../scan-completeness';
 import { buildCaseCitationContexts, defaultCitationContext, type CaseCitationContext } from '../case-citation-context';
 
 /** How a page of results was produced. Always present on the result. */
@@ -150,6 +151,8 @@ export interface ScanForPatternResult {
   truncated?: boolean;
   /** Page token for the next call. Absent = this page is the end of the answer. */
   nextCursor?: string;
+  /** What this answer covers, for code to read. `warnings` says it to a person. */
+  completeness: ScanCompleteness;
   /** Non-fatal recall caveats. Empty array = the answer is believed complete. */
   warnings: string[];
 }
@@ -802,8 +805,10 @@ export class ScanForPatternTool extends BaseMCPTool<
         'one answer for each in `phrases[]` (found, absent-over-index or not-reached), and every ' +
         'phrase that a row holds in `matches`. In a transcript, `matchLineStart` and `matchLineEnd` ' +
         'are the lines of `match`, read from the numbers printed beside it. They are left out when ' +
-        'they are not clear. The lines in `citation` are those of the whole chunk.',
-      version: '1.14.0',
+        'they are not clear. The lines in `citation` are those of the whole chunk. ' +
+        '`completeness` says the same as `warnings` for code: `exhaustiveOverIndex`, `provenAbsence`, and ' +
+        'the documents and pages that the index covers.',
+      version: '1.15.0',
       category: 'search',
       inputSchema: {
         type: 'object',
@@ -1228,6 +1233,8 @@ export class ScanForPatternTool extends BaseMCPTool<
       covered,
       filteredAbsence,
       absence,
+      completeness: (facts: Parameters<typeof scanCompleteness>[2]) =>
+        scanCompleteness(context, { caseIds: scopeIds, documentId, pages, hasClauses, filterName, covered }, facts),
       rowScope: { caseIds: scopeIds, documentId, pages },
       warnings,
     };
@@ -1317,10 +1324,9 @@ export class ScanForPatternTool extends BaseMCPTool<
       );
     }
 
-    let proven = false;
-    if (complete && phrases.some((p) => p.count === 0)) {
-      const absence = await target.absence(scanned);
-      proven = absence.proven;
+    const absence = complete ? await target.absence(scanned) : null;
+    const proven = absence?.proven ?? false;
+    if (absence && phrases.some((p) => p.count === 0)) {
       warnings.push(proven ? `Phrases with the status \`absent-over-index\`: ${absence.says}` : absence.says);
     }
 
@@ -1370,6 +1376,11 @@ export class ScanForPatternTool extends BaseMCPTool<
       strategy: 'full-scan',
       scanned,
       ...(truncated ? { truncated } : {}),
+      completeness: await target.completeness({
+        exhaustiveOverIndex: proven,
+        provenAbsence: proven && phrases.every((p) => p.count === 0),
+        method: 'full-scan', verified: true, truncated, poolCapped: false, scanned, laterPage: false,
+      }),
       warnings,
     };
   }
@@ -1632,7 +1643,13 @@ export class ScanForPatternTool extends BaseMCPTool<
     const target = await this.openTarget(params, context, scopeIds, !cursor);
     const { store, table, scanSupported, filter, filterName, covered } = target;
     warnings.push(...target.warnings);
-    if (covered === 0) return { results: [], strategy: 'full-scan', scanned: 0, warnings };
+    if (covered === 0) {
+      const completeness = await target.completeness({
+        exhaustiveOverIndex: false, provenAbsence: false, method: 'full-scan', verified: true,
+        truncated: false, poolCapped: false, scanned: 0, laterPage: false,
+      });
+      return { results: [], strategy: 'full-scan', scanned: 0, completeness, warnings };
+    }
     /** Chunks a keyword search may miss matches in (docs/tasks/84). */
     const unindexed = table?.unindexedRows ?? 0;
     /**
@@ -1647,23 +1664,30 @@ export class ScanForPatternTool extends BaseMCPTool<
     let scanned: number | undefined;
     let truncated = false;
     let nextCursor: string | undefined;
+    // Set beside the sentence that says the same, so the two cannot disagree (docs/tasks/24).
+    let poolCapped = false;
+    let exhaustiveOverIndex = false;
+    let provenAbsence = false;
 
     /**
      * State the absence that a full scan proved. `!cursor` is load-bearing: on a
      * later page, earlier pages may have returned matches, so a zero here is not
      * an absence for the query.
      */
-    const noteFullScanAbsence = async (scan: {
+    const noteFullScan = async (scan: {
       matches: unknown[];
       scanned: number;
       truncated: boolean;
       nextOffset: number | null;
     }): Promise<void> => {
       if (cursor) return; //             a page, not the whole answer
-      if (scan.matches.length !== 0) return; // not an absence
       if (scan.truncated) return; //     time box / SCAN_MAX_ROWS cut it short
       if (scan.nextOffset !== null) return; // rows remain unscanned
-      warnings.push((await target.absence(scan.scanned)).says);
+      const absence = await target.absence(scan.scanned);
+      exhaustiveOverIndex = absence.proven;
+      if (scan.matches.length !== 0) return; // not an absence
+      provenAbsence = absence.proven;
+      warnings.push(absence.says);
     };
 
     if (cursor?.v !== undefined && table && cursor.v !== table.version) {
@@ -1717,7 +1741,7 @@ export class ScanForPatternTool extends BaseMCPTool<
       if (scan.nextOffset !== null) {
         nextCursor = encodeCursor({ s: 'full-scan', o: scan.nextOffset, p: queryKey, v: table?.version });
       }
-      await noteFullScanAbsence(scan);
+      await noteFullScan(scan);
     } else {
       // ── FTS recall + regex post-filter (unchanged path) ─────────────────
       const pageOffset = cursor?.o ?? 0;
@@ -1766,7 +1790,7 @@ export class ScanForPatternTool extends BaseMCPTool<
 
       // Whether the pool was truncated decides which kind of zero this is, so
       // it has to be known before any warning is written.
-      const poolCapped = searchResults.length >= fetchLimit;
+      poolCapped = searchResults.length >= fetchLimit;
 
       if (searchResults.length === 0 && matchRegex && zeroCandidateEligible && scanSupported) {
         // The measured mid-word-fragment case: FTS has no token for it, so the
@@ -1783,7 +1807,7 @@ export class ScanForPatternTool extends BaseMCPTool<
         if (scan.nextOffset !== null) {
           nextCursor = encodeCursor({ s: 'full-scan', o: scan.nextOffset, p: queryKey, v: table?.version });
         }
-        await noteFullScanAbsence(scan);
+        await noteFullScan(scan);
       } else {
         matchedResults = allMatches.slice(pageOffset);
 
@@ -1793,9 +1817,11 @@ export class ScanForPatternTool extends BaseMCPTool<
         const willEscalate = poolCapped && !pageFills && verify && scanSupported;
         // A superset pool that was never truncated: whatever the regex rejected,
         // nothing outside the pool could have satisfied it either.
-        const provenAbsence =
+        const exhaustivePool =
           coveredKeywordSet && !poolCapped && !willEscalate && unindexed === 0 &&
           (!filterName || covered !== undefined);
+        provenAbsence = exhaustivePool && allMatches.length === 0;
+        exhaustiveOverIndex = provenAbsence || (exhaustivePool && !pageFills && !cursor);
         const absenceClause = async () => (filterName
           ? target.filteredAbsence
           : provenAbsenceClause(await getCorpusDenominator(context, scopeIds)));
@@ -1847,7 +1873,7 @@ export class ScanForPatternTool extends BaseMCPTool<
             // false: a truncated escalation put that sentence in the same
             // `warnings[]` as "Results are partial — follow `nextCursor`".
             // What the scan actually proved is stated afterwards, by
-            // `noteFullScanAbsence` or by the truncation/cap warnings.
+            // `noteFullScan` or by the truncation/cap warnings.
             `Keyword recall was capped at ${fetchLimit} candidates and this page would ` +
             'have ended the answer — escalating to a full regex scan, which is not ' +
             'bounded by that cap. What it covered is reported below.',
@@ -1861,7 +1887,7 @@ export class ScanForPatternTool extends BaseMCPTool<
           scanned = scan.scanned;
           truncated = scan.truncated;
           candidatePool = searchResults.length;
-          await noteFullScanAbsence(scan);
+          await noteFullScan(scan);
           if (scan.nextOffset !== null) {
             nextCursor = encodeCursor({ s: 'full-scan', o: scan.nextOffset, p: queryKey, v: table?.version });
           }
@@ -1961,6 +1987,19 @@ export class ScanForPatternTool extends BaseMCPTool<
       warnings: warnings.length,
     });
 
+    const completeness = await target.completeness({
+      exhaustiveOverIndex,
+      provenAbsence,
+      method: strategy,
+      verified: verify || strategy === 'full-scan',
+      truncated,
+      poolCapped,
+      ...(scanned !== undefined ? { scanned } : {}),
+      ...(candidatePool !== undefined ? { candidatePool } : {}),
+      ...(strategy === 'fts+regex' ? { coveredKeywordSet, chunksOutsideKeywordIndex: unindexed } : {}),
+      laterPage: !!cursor,
+    });
+
     return {
       results: projectRows(enrichedResults, params.fields),
       strategy,
@@ -1968,6 +2007,7 @@ export class ScanForPatternTool extends BaseMCPTool<
       ...(scanned !== undefined ? { scanned } : {}),
       ...(truncated ? { truncated } : {}),
       ...(nextCursor ? { nextCursor } : {}),
+      completeness,
       warnings,
     };
   }

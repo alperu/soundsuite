@@ -1,6 +1,6 @@
 # Say how many pages have no searchable text
 
-**Status:** Proposed · **Effort:** M · **Priority:** P0 · **Created:** 2026-12-24
+**Status:** Items 1 to 7 done (2026-12-24, not deployed). Item 8 is open · **Effort:** M · **Priority:** P0 · **Created:** 2026-12-24
 **Report:** [`REPORT-v18-citation-check-field-report.md`](../MCP-Improvements/REPORT-v18-citation-check-field-report.md), recommendation 4
 **Depends on:** nothing. Extends [`23-corpus-status-and-denominators.md`](./23-corpus-status-and-denominators.md)
 
@@ -36,14 +36,17 @@ in `corpus-denominator.ts`, and use it everywhere.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Return for each document: `pagesTotal`, `pagesWithChunk`, `pagesNoText` (known blank or image-only) and `pagesUnexplained`. | ☐ |
-| 2 | Show totals and totals for each case in `corpus_status`. Put page lists behind an option, with a limit. Raise the version number. | ☐ |
-| 3 | Add one phrase to the absence sentence: "P of T pages in those documents have no searchable text". | ☐ |
-| 4 | Carry the same figures in [task 24](./24-completeness-object.md), with or without rows. | ☐ |
-| 5 | If LanceDB cannot be read, return `null` and a reason. Never 0. | ☐ |
-| 6 | Refresh `PageScore` after a page repair. | ☐ |
-| 7 | Count `FIXING_PARTIAL` documents as indexed, as `src/lib/document-status.ts:65-72` asks. Use `hasLiveChunks()` in `corpus-status.ts:173`, `:201` and `corpus-denominator.ts:117`. | ☐ |
-| 8 | Second step: `pagesLowText`. Pages with a chunk, a large image, and little indexed text. Leave the added line out of the length. Set the limit from a sample checked by eye. | ☐ |
+| 1 | Return for each document: `pagesTotal`, `pagesWithChunk`, `pagesNoText` (known blank or image-only) and `pagesUnexplained`. | ✅ `getDocumentPages` and `getPageFigures` in `src/lib/mcp/corpus-denominator.ts`. Documents with no page count are named in `documentsWithoutPageCount`. |
+| 2 | Show totals and totals for each case in `corpus_status`. Put page lists behind an option, with a limit. Raise the version number. | ✅ `pages`, `cases[].pages`, and `includePageLists` (100 documents, 200 pages of each kind). Version 2. |
+| 3 | Add one phrase to the absence sentence: "P of T pages in those documents have no searchable text". | ✅ At the end of the sentence. After a corpus-wide figure it says "the N documents of this case", because "those" would name the wrong ones. |
+| 4 | Carry the same figures in [task 24](./24-completeness-object.md), with or without rows. | ✅ `completeness.pages`. |
+| 5 | If LanceDB cannot be read, return `null` and a reason. Never 0. | ✅ `pagesUnavailableReason`. |
+| 6 | Refresh `PageScore` after a page repair. | ✅ `refreshPageScores`, called by the `reindex-pages` route. The function has tests. The call in the route has none, and it was not run on a real repair. |
+| 7 | Count `FIXING_PARTIAL` documents as indexed, as `src/lib/document-status.ts:65-72` asks. Use `hasLiveChunks()` in `corpus-status.ts:173`, `:201` and `corpus-denominator.ts:117`. | ✅ |
+| 8 | Second step: `pagesLowText`. Pages with a chunk, a large image, and little indexed text. Leave the added line out of the length. Set the limit from a sample checked by eye. | ☐ Needs a person to check the sample. |
+
+Local copy: 92 indexed documents, 8,307 pages, 8,297 with a chunk, 6 with no text, 4 unexplained. The page read
+took 97 ms. The figures stay in memory for 60 seconds, like the other counts.
 
 ## Risks
 
@@ -58,11 +61,11 @@ in `corpus-denominator.ts`, and use it everywhere.
 
 | Check | Expected | Today |
 |---|---|---|
-| A 5-page document: chunks on pages 1, 2 and 4, page 3 marked blank | 5 total, 3 with a chunk, 1 with no text, 1 unexplained | Fails: no such fields |
-| All documents indexed, 2 of 50 pages without a chunk | The absence sentence names both numbers | Fails |
-| The table cannot be read | `null` and a reason | Fails: no such fields |
-| One INDEXED and one FIXING_PARTIAL document | 2 indexed, in both tools | Fails: 1 (read in code) |
-| Repair a page that had no chunk | Its `PageScore` shows chunks | Fails (read in code) |
+| A 5-page document: chunks on pages 1, 2 and 4, page 3 marked blank | 5 total, 3 with a chunk, 1 with no text, 1 unexplained | Passes |
+| All documents indexed, 2 of 50 pages without a chunk | The absence sentence names both numbers | Passes |
+| The table cannot be read | `null` and a reason | Passes |
+| One INDEXED and one FIXING_PARTIAL document | 2 indexed, in both tools | Passes |
+| Repair a page that had no chunk | Its `PageScore` shows chunks | Passes for the function; the route was not run |
 
 After it ships, run `corpus_status` on the served store. That gives the first real page figure for it.
 
