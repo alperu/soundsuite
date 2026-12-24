@@ -1,6 +1,6 @@
 # Show a status for every tag in the case
 
-**Status:** Proposed · **Effort:** M · **Priority:** P0 · **Created:** 2026-12-24
+**Status:** Done · one check by hand is open · **Effort:** M · **Priority:** P0 · **Created:** 2026-12-24
 **Plan:** [`../PLAN-case-tags-and-persona-picker.md`](../PLAN-case-tags-and-persona-picker.md)
 **Depends on:** [72](./72-one-filed-date.md), [75](./75-refuse-a-stale-apply.md)
 
@@ -60,18 +60,18 @@ is set and what is missing".
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Build the tag list from `TAG_SPEC_BY_KIND` for each filing. Leave out read-only tags, internal tags and unset markers. | ☐ |
-| 2 | Add the case record's own tags as set or missing. | ☐ |
-| 3 | Say for each tag how it can be checked: by rule, by model, or not at all. A tag with neither is `not-checked`, not `missing`. | ☐ |
-| 4 | Return a status and a reason for each pair, for all six causes above. Do not ask for a tag that the filing type does not have. | ☐ |
-| 5 | `rulesOnly`: no model, no action log rows. Today's dry-run writes log rows (`fill-haystack-tags/route.ts:387-390`, `:428-438`). | ☐ |
-| 6 | `rulesOnly` must work with no model set up. Today a dry-run returns an error then (`fill-haystack-tags/route.ts:200-208`). | ☐ |
-| 7 | Remove the limit of 50 filings (`extractor.ts:121`). The scan must cover the whole case in one request. | ☐ |
-| 8 | Panel: open even with no proposals. Group by filing. Show conflicts, proposals and errors first. Fold the rest. Filter by status and by tag. | ☐ |
-| 9 | Panel summary: filings read, with no text, with errors; tags set, missing, proposed, in conflict, not checked. | ☐ |
-| 10 | Leave conflicts out of the select-all checkbox and "High confidence only". | ☐ |
-| 11 | Add Cancel to the model run. A deleted row stays deleted, and a closed panel stays closed, while the run goes on. | ☐ |
-| 12 | Correct the button's help text. It names 6 of the 8 fields (`[caseNumber]/page.tsx:1924`). | ☐ |
+| 1 | Build the tag list from `TAG_SPEC_BY_KIND` for each filing. Leave out read-only tags, internal tags and unset markers. | ✅ `src/lib/tag-fill/tag-checks.ts` (`listedTags`, `checkTags`). The server loads `tag-spec.ts` without a problem. |
+| 2 | Add the case record's own tags as set or missing. | ✅ `checkCaseTags`. Only for a request with no `filingIds`. |
+| 3 | Say for each tag how it can be checked: by rule, by model, or not at all. A tag with neither is `not-checked`, not `missing`. | ✅ The reason says it: `not-asked` = the model can look, `no-method` = nothing can. |
+| 4 | Return a status and a reason for each pair, for all six causes above. Do not ask for a tag that the filing type does not have. | ✅ Each status has a `reason`. The scan now asks only for tags that the filing type has. |
+| 5 | `rulesOnly`: no model, no action log rows. Today's dry-run writes log rows (`fill-haystack-tags/route.ts:387-390`, `:428-438`). | ✅ Wins over `dryRun: false`. The page adds no stored log line for it either. |
+| 6 | `rulesOnly` must work with no model set up. Today a dry-run returns an error then (`fill-haystack-tags/route.ts:200-208`). | ✅ The model settings are not needed for this mode. |
+| 7 | Remove the limit of 50 filings (`extractor.ts:121`). The scan must cover the whole case in one request. | ✅ The limit is gone for every caller. |
+| 8 | Panel: open even with no proposals. Group by filing. Show conflicts, proposals and errors first. Fold the rest. Filter by status and by tag. | ✅ `tag-check-list.tsx` shows the tags with no proposal. Two lists filter by status and by tag. The controls act only on the rows in view. |
+| 9 | Panel summary: filings read, with no text, with errors; tags set, missing, proposed, in conflict, not checked. | ✅ Two lines at the top of the list. |
+| 10 | Leave conflicts out of the select-all checkbox and "High confidence only". | ✅ Also on the filing page, which uses the same panel. The user can still tick one conflict. |
+| 11 | Add Cancel to the model run. A deleted row stays deleted, and a closed panel stays closed, while the run goes on. | ✅ A failed or cancelled filing stays open, so a second press looks again. The run also stops when the user leaves the page. |
+| 12 | Correct the button's help text. It names 6 of the 8 fields (`[caseNumber]/page.tsx:1924`). | ✅ It names all 8 fields and says that the first step calls no model. |
 
 ## Risks
 
@@ -95,6 +95,32 @@ is set and what is missing".
 | Delete a row while the model run goes on | It does not come back with the next answer | Fails |
 | 60 filings | All 60 appear | Fails |
 | Case with nothing to propose | The panel opens and says so | Fails |
+
+## Measured
+
+One `rulesOnly` request for each of the 5 local cases, on a copy of the data, 2026-12-24:
+
+| Fact | Count |
+|---|---|
+| Filings in the cases, and filings in the answers | 94 and 94 |
+| Filings with no text | 2 |
+| Tags listed, with those of the 5 case records | 1,672 |
+| Proposals from the rules | 14 |
+| Open tags that the model can look for | 544 |
+| Time for one case | 0.1 to 0.8 s |
+| Database rows changed | 0 |
+
+## Behaviour to know
+
+- The scan no longer proposes `judgeRef` for attachments or `signedOn` for a type without that tag.
+- The model step asks only for empty tags. It does not compare stored values. The button on one file row
+  still asks for all 8 fields.
+- A new check keeps a stored proposal of the model while its tag is still open.
+- After a check, the panel stays open when the user applies rows.
+
+## Open
+
+- Look at the panel in the running app. Only component tests cover it.
 
 ## Out of scope
 

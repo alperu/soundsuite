@@ -120,8 +120,6 @@ export async function loadFilingTargets(
   const filings = await (prisma as any).filing.findMany({
     where,
     select: { id: true, title: true, filingType: true },
-    // A caller that names the filings gets all of them.
-    take: filingIds && filingIds.length > 0 ? undefined : 50,
   });
 
   const targets: ResolvedFilingTarget[] = [];
@@ -179,67 +177,63 @@ export async function loadFilingTargets(
 }
 
 // ─── Public: read chunks for a document (cap at ~6000 chars / 12 chunks) ────
+// Throws when the read fails, so a caller can tell that from "no text".
 
 export async function loadChunks(
-  vectorStore: VectorStore | null,
+  vectorStore: VectorStore,
   documentId: string,
   maxChars = 6000,
   maxChunks = 12,
 ): Promise<ChunkExcerpt[]> {
-  if (!vectorStore || !documentId) return [];
-  try {
-    // Direct fetch by documentId — vectorStore.search({filter:{documentId}})
-    // without a vector/text query returns [] (it requires a query to drive
-    // ranking). findByDocument bypasses that and just filters the table.
-    const results = await vectorStore.findByDocument(documentId, 60);
+  // Direct fetch by documentId — vectorStore.search({filter:{documentId}})
+  // without a vector/text query returns [] (it requires a query to drive
+  // ranking). findByDocument bypasses that and just filters the table.
+  const results = await vectorStore.findByDocument(documentId, 60, { strict: true });
 
-    // Prefer chunks containing the highest-signal patterns first; fall back
-    // to natural page order. This keeps the prompt small but biased toward
-    // the lines the audit (§2) flagged as load-bearing.
-    const KEYWORDS = [
-      /\bFILED\b/i,
-      /\bSIGNED\b/i,
-      /\bHonorable\b/i,
-      /\bJudge\s+Presiding\b/i,
-      /Movant'?s/i,
-      /\/s\//,
-      /\bCSR\b/i,
-      /\bOn\s+the\s+\d+(?:st|nd|rd|th)?\s+day\s+of\b/i,
-    ];
-    const scored = results
-      .map((r) => ({
-        text: r.text || '',
-        pageNumber: r.metadata.pageNumber ?? 0,
-        chunkIndex: r.metadata.chunkIndex ?? 0,
-        keywordHits: KEYWORDS.reduce((n, re) => n + (re.test(r.text || '') ? 1 : 0), 0),
-        // The first two pages of a filing carry the caption + cover signature
-        // (high-signal). Bias toward them.
-        coverBias: (r.metadata.pageNumber ?? 99) <= 2 ? 1 : 0,
-      }))
-      .filter((r) => r.text.trim().length > 0);
+  // Prefer chunks containing the highest-signal patterns first; fall back
+  // to natural page order. This keeps the prompt small but biased toward
+  // the lines the audit (§2) flagged as load-bearing.
+  const KEYWORDS = [
+    /\bFILED\b/i,
+    /\bSIGNED\b/i,
+    /\bHonorable\b/i,
+    /\bJudge\s+Presiding\b/i,
+    /Movant'?s/i,
+    /\/s\//,
+    /\bCSR\b/i,
+    /\bOn\s+the\s+\d+(?:st|nd|rd|th)?\s+day\s+of\b/i,
+  ];
+  const scored = results
+    .map((r) => ({
+      text: r.text || '',
+      pageNumber: r.metadata.pageNumber ?? 0,
+      chunkIndex: r.metadata.chunkIndex ?? 0,
+      keywordHits: KEYWORDS.reduce((n, re) => n + (re.test(r.text || '') ? 1 : 0), 0),
+      // The first two pages of a filing carry the caption + cover signature
+      // (high-signal). Bias toward them.
+      coverBias: (r.metadata.pageNumber ?? 99) <= 2 ? 1 : 0,
+    }))
+    .filter((r) => r.text.trim().length > 0);
 
-    scored.sort((a, b) => {
-      const sa = a.keywordHits + a.coverBias;
-      const sb = b.keywordHits + b.coverBias;
-      if (sb !== sa) return sb - sa;
-      if (a.pageNumber !== b.pageNumber) return a.pageNumber - b.pageNumber;
-      return a.chunkIndex - b.chunkIndex;
-    });
+  scored.sort((a, b) => {
+    const sa = a.keywordHits + a.coverBias;
+    const sb = b.keywordHits + b.coverBias;
+    if (sb !== sa) return sb - sa;
+    if (a.pageNumber !== b.pageNumber) return a.pageNumber - b.pageNumber;
+    return a.chunkIndex - b.chunkIndex;
+  });
 
-    const picked: ChunkExcerpt[] = [];
-    let total = 0;
-    for (const r of scored) {
-      if (picked.length >= maxChunks) break;
-      if (total + r.text.length > maxChars && picked.length > 0) break;
-      picked.push({ text: r.text, pageNumber: r.pageNumber, chunkIndex: r.chunkIndex });
-      total += r.text.length;
-    }
-    // Re-sort the chosen ones by page order so the prompt reads naturally.
-    picked.sort((a, b) => a.pageNumber - b.pageNumber || a.chunkIndex - b.chunkIndex);
-    return picked;
-  } catch {
-    return [];
+  const picked: ChunkExcerpt[] = [];
+  let total = 0;
+  for (const r of scored) {
+    if (picked.length >= maxChunks) break;
+    if (total + r.text.length > maxChars && picked.length > 0) break;
+    picked.push({ text: r.text, pageNumber: r.pageNumber, chunkIndex: r.chunkIndex });
+    total += r.text.length;
   }
+  // Re-sort the chosen ones by page order so the prompt reads naturally.
+  picked.sort((a, b) => a.pageNumber - b.pageNumber || a.chunkIndex - b.chunkIndex);
+  return picked;
 }
 
 // ─── Public: build the LLM prompt ────────────────────────────────────────────

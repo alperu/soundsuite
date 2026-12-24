@@ -1,22 +1,38 @@
 'use client';
 
 /**
- * Tag-fill for the case page: run the extractor, keep the proposals for the
- * review panel, and store them so the user can finish the review later.
+ * Tag-fill for the case page. `fillCase` checks every tag with the rules only.
+ * `lookForOpen` then asks the model for the tags that are still open. The
+ * proposals are stored, so the user can finish the review later.
  * Nothing here saves a tag. The panel does that, one accepted row at a time.
  */
-import { useCallback, useEffect, useState } from 'react';
-import type { FillTagSuggestion, FillTagsResponse } from '@/app/api/cases/[id]/fill-haystack-tags/route';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { FillTagSuggestion, FillTagsResponse, ScannedFiling } from '@/app/api/cases/[id]/fill-haystack-tags/route';
 import { persistActionLog } from '@/lib/action-log';
+import type { TagCheck, TagReason } from '@/lib/tag-fill/tag-checks';
 
 /** The filing page reads and writes the same key. */
 export const tagFillStorageKey = (caseId: string) => `case-management.tagFillSuggestions.${caseId}`;
 
 interface SavedBatch {
   suggestions: FillTagSuggestion[];
-  scanned?: number;
   savedAt: string;
 }
+
+export interface TagScan {
+  checks: TagCheck[];
+  filings: ScannedFiling[];
+}
+
+const rowKey = (s: { filingId: string; field: string }) => `${s.filingId}::${s.field}`;
+const checkKey = (c: TagCheck) => `${c.filingId}::${c.tag}`;
+
+const isEmpty = (v: unknown) => v == null || v === '';
+
+/** Empty, and the model has not answered yet. */
+const isOpen = (c: TagCheck) =>
+  isEmpty(c.currentValue) &&
+  (c.reason === 'not-asked' || c.reason === 'model-failed' || c.reason === 'request-failed');
 
 function readSaved(caseId: string): SavedBatch | null {
   try {
@@ -37,11 +53,16 @@ export interface UseTagFillOptions {
 }
 
 export function useTagFill({ caseId, filings, addLog, updateLog, patchLog }: UseTagFillOptions) {
-  /** null = the panel is closed. */
+  /** null = nothing loaded. The rows stay here while the panel is closed. */
   const [suggestions, setSuggestions] = useState<FillTagSuggestion[] | null>(null);
-  const [scanned, setScanned] = useState<number | undefined>(undefined);
+  const [scan, setScan] = useState<TagScan | null>(null);
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState<string | undefined>(undefined);
   const [savedAt, setSavedAt] = useState<string | null>(null);
-  const [running, setRunning] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [looking, setLooking] = useState<{ done: number; total: number } | null>(null);
+  const lookRun = useRef<AbortController | null>(null);
+  const running = checking || looking !== null;
   /** Filings whose own button is at work. */
   const [busyFilings, setBusyFilings] = useState<Set<string>>(new Set());
 
@@ -49,58 +70,125 @@ export function useTagFill({ caseId, filings, addLog, updateLog, patchLog }: Use
     setSavedAt(caseId ? readSaved(caseId)?.savedAt ?? null : null);
   }, [caseId]);
 
-  // Store the current rows whenever they change.
+  // Store the current rows whenever they change. With none left, clear the
+  // store, or "Show suggestions" would bring old rows back.
   useEffect(() => {
-    if (!caseId || !suggestions || suggestions.length === 0) return;
+    if (!caseId || !suggestions) return;
     const now = new Date().toISOString();
     try {
-      localStorage.setItem(tagFillStorageKey(caseId), JSON.stringify({ suggestions, scanned, savedAt: now }));
-      setSavedAt(now);
+      if (suggestions.length === 0) {
+        localStorage.removeItem(tagFillStorageKey(caseId));
+        setSavedAt(null);
+      } else {
+        localStorage.setItem(tagFillStorageKey(caseId), JSON.stringify({ suggestions, savedAt: now }));
+        setSavedAt(now);
+      }
     } catch { /* localStorage quota or disabled */ }
-  }, [caseId, suggestions, scanned]);
+  }, [caseId, suggestions]);
 
-  const dryRun = useCallback(async (filingId: string): Promise<FillTagSuggestion[]> => {
+  // A run that nobody can see any more must not go on calling the model.
+  useEffect(() => () => lookRun.current?.abort(), []);
+
+  const dryRun = useCallback(async (body: object, signal?: AbortSignal): Promise<FillTagsResponse> => {
     const res = await fetch(`/api/cases/${caseId}/fill-haystack-tags`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ filingIds: [filingId], dryRun: true }),
+      body: JSON.stringify(body),
+      signal,
     });
-    if (!res.ok) throw new Error(`suggest HTTP ${res.status}`);
+    if (!res.ok) {
+      const { error } = await res.json().catch(() => ({})) as { error?: string };
+      throw new Error(error ?? `suggest HTTP ${res.status}`);
+    }
     const data = await res.json() as FillTagsResponse;
-    return Array.isArray(data?.suggestions) ? data.suggestions : [];
+    return { ...data, suggestions: data.suggestions ?? [], checks: data.checks ?? [], filings: data.filings ?? [] };
   }, [caseId]);
 
+  /** Put new checks in the place of the old ones for the same tag. */
+  const mergeChecks = (next: TagCheck[]) => {
+    const byKey = new Map(next.map((c) => [checkKey(c), c]));
+    setScan((prev) => prev && { ...prev, checks: prev.checks.map((c) => byKey.get(checkKey(c)) ?? c) });
+  };
+
+  /** Check every tag of the case with the rules. One request, no model, no log row. */
   const fillCase = async () => {
     if (!caseId || running) return;
-    setRunning(true);
-    // One filing at a time, so the user sees proposals as they arrive instead
-    // of waiting 3+ minutes for the full batch.
-    const total = filings.length;
-    const logId = addLog('Tag-fill', `0/${total} processed`);
-    setSuggestions([]);
-    setScanned(total);
-    let acc: FillTagSuggestion[] = [];
-    let errorCount = 0;
+    setChecking(true);
+    setNote(undefined);
+    const logId = addLog('Tag check', `${filings.length} filings`);
     try {
-      for (const [i, filing] of filings.entries()) {
-        patchLog(logId, { file: `${i + 1}/${total} — ${(filing.title || filing.id.slice(0, 8)).slice(0, 40)}` });
-        try {
-          const list = await dryRun(filing.id);
-          if (list.length) {
-            acc = [...acc, ...list];
-            setSuggestions(acc);
-          }
-        } catch {
-          errorCount++;
-        }
+      const data = await dryRun({ rulesOnly: true });
+      const byRule = new Set(data.suggestions.map(rowKey));
+      const checks = new Map((data.checks ?? []).map((c) => [checkKey(c), c]));
+      // Keep a stored proposal of the model if the rules did not settle the tag
+      // and nobody has filled or cleared the tag since.
+      const kept = (suggestions ?? readSaved(caseId)?.suggestions ?? []).filter((s) => {
+        const check = checks.get(rowKey(s));
+        return !byRule.has(rowKey(s)) && check?.reason === 'not-asked' && isEmpty(check.currentValue) === isEmpty(s.currentValue);
+      });
+      for (const s of kept) {
+        const check = checks.get(rowKey(s))!;
+        checks.set(rowKey(s), { ...check, status: isEmpty(s.currentValue) ? 'proposed' : 'conflict', reason: 'found' });
       }
-      updateLog(
-        logId,
-        errorCount === 0 || acc.length > 0 ? 'success' : 'error',
-        `${total} processed, ${acc.length} suggestions${errorCount ? `, ${errorCount} errors` : ''}`,
-      );
-    } finally { setRunning(false); }
+      const rows = [...data.suggestions, ...kept];
+      setSuggestions(rows);
+      setScan({ checks: [...checks.values()], filings: data.filings ?? [] });
+      setOpen(true);
+      patchLog(logId, { status: 'success', file: `${data.filings?.length ?? 0} filings, ${rows.length} to review` });
+    } catch (err) {
+      patchLog(logId, { status: 'error', file: (err instanceof Error ? err.message : String(err)).slice(0, 60) });
+    } finally { setChecking(false); }
   };
+
+  const openChecks = scan?.checks.filter(isOpen) ?? [];
+
+  /** Ask the model for the open tags, one filing at a time. */
+  const lookForOpen = async () => {
+    if (!caseId || running || openChecks.length === 0) return;
+    const byFiling = new Map<string, TagCheck[]>();
+    for (const c of openChecks) byFiling.set(c.filingId, [...(byFiling.get(c.filingId) ?? []), c]);
+    const total = byFiling.size;
+    const run = new AbortController();
+    lookRun.current = run;
+    setNote(undefined);
+    const logId = addLog('Tag-fill', `0/${total} filings`);
+    let done = 0;
+    let found = 0;
+    let errors = 0;
+    for (const [filingId, open] of byFiling) {
+      setLooking({ done: done + 1, total });
+      patchLog(logId, { file: `${done + 1}/${total} filings` });
+      try {
+        const data = await dryRun({ filingIds: [filingId], fields: open.map((c) => c.tag), dryRun: true }, run.signal);
+        if (run.signal.aborted) break;
+        // Change only the rows of this answer, so a row that the user deleted stays deleted.
+        const asked = new Set(open.map((c) => c.tag));
+        const fresh = new Set(data.suggestions.map(rowKey));
+        setSuggestions((prev) => [...(prev ?? []).filter((s) => !fresh.has(rowKey(s))), ...data.suggestions]);
+        const answers = (data.checks ?? []).filter((c) => asked.has(c.tag));
+        mergeChecks(answers);
+        found += data.suggestions.length;
+        if (answers.some((c) => c.status === 'error')) errors++;
+      } catch (err) {
+        if (run.signal.aborted) break;
+        errors++;
+        if (err instanceof Error && err.message.startsWith('ai_not_configured')) {
+          setNote('No AI model is set up. Choose one in the AI services settings, then look again.');
+          break;
+        }
+        mergeChecks(open.map((c) => ({ ...c, status: 'error', reason: 'request-failed' })));
+      }
+      done++;
+    }
+    setLooking(null);
+    updateLog(
+      logId,
+      errors ? 'error' : 'success',
+      `${run.signal.aborted ? 'cancelled: ' : ''}${done} of ${total} filings, ${found} to review${errors ? `, ${errors} errors` : ''}`,
+    );
+  };
+
+  const cancelLook = () => lookRun.current?.abort();
 
   /**
    * One filing, from its own button. Shows the proposals in the review panel,
@@ -113,7 +201,10 @@ export function useTagFill({ caseId, filings, addLog, updateLog, patchLog }: Use
     const record = (status: string, detail: string) =>
       persistActionLog({ caseId, action: 'fill-haystack-tags', target: filingTitle, status, detail, logType: 'tag-fill' });
     try {
-      const list = await dryRun(filingId);
+      const { suggestions: list, checks = [] } = await dryRun({ filingIds: [filingId], dryRun: true });
+      // With no new rows, the old rows of this filing stay, and so do their checks.
+      const old = new Set(list.length ? [] : suggestions?.map(rowKey));
+      mergeChecks(checks.filter((c) => !old.has(checkKey(c))));
       if (list.length === 0) {
         record('success', 'No suggestions returned for this filing');
         patchLog(logId, { status: 'success', file: 'no suggestions' });
@@ -123,7 +214,7 @@ export function useTagFill({ caseId, filings, addLog, updateLog, patchLog }: Use
         const before = prev ?? readSaved(caseId)?.suggestions ?? [];
         return [...before.filter((s) => s.filingId !== filingId), ...list];
       });
-      setScanned(undefined); // the rows can come from more than one run
+      setOpen(true);
       record('success', `Found ${list.length} suggestion(s) to review`);
       patchLog(logId, { status: 'success', file: `${list.length} to review` });
     } catch (err) {
@@ -139,35 +230,43 @@ export function useTagFill({ caseId, filings, addLog, updateLog, patchLog }: Use
     }
   };
 
-  /** Open the last stored batch again, with no model call. */
+  /** Open the last rows again, with no model call. */
   const showSaved = () => {
-    const batch = caseId ? readSaved(caseId) : null;
-    if (!batch) return;
-    setSuggestions(batch.suggestions);
-    setScanned(batch.scanned);
+    const rows = suggestions ?? (caseId ? readSaved(caseId)?.suggestions : null);
+    if (!rows) return;
+    setSuggestions(rows);
+    setOpen(true);
   };
 
-  const close = () => {
-    setSuggestions(null);
-    setScanned(undefined);
+  const close = () => setOpen(false);
+
+  /** Drop proposals, and say in the check list what became of each tag. */
+  const drop = (keys: string[], reason: TagReason & ('saved' | 'dismissed')) => {
+    const dropped = new Set(keys);
+    const gone = (suggestions ?? []).filter((s) => dropped.has(rowKey(s)));
+    setSuggestions((prev) => prev?.filter((s) => !dropped.has(rowKey(s))) ?? prev);
+    setScan((prev) => prev && {
+      ...prev,
+      checks: prev.checks.map((c) => {
+        const s = gone.find((g) => g.filingId === c.filingId && g.field === c.tag);
+        if (!s) return c;
+        const currentValue = reason === 'saved' ? s.proposedValue ?? s.personSeed?.name : c.currentValue;
+        return { ...c, currentValue, reason, status: isEmpty(currentValue) ? 'missing' : 'set' };
+      }),
+    });
   };
 
   /** `keys` are `filingId::field`. */
-  const deleteSuggestions = (keys: string[]) => {
-    if (!caseId || !suggestions) return;
-    const dropped = new Set(keys);
-    const keep = (s: FillTagSuggestion) => !dropped.has(`${s.filingId}::${s.field}`);
-    setSuggestions((prev) => prev?.filter(keep) ?? prev);
-    if (!suggestions.some(keep)) {
-      // Or "Show suggestions" would bring the deleted rows back.
-      try { localStorage.removeItem(tagFillStorageKey(caseId)); } catch { /* disabled */ }
-      setSavedAt(null);
-    }
-  };
+  const deleteSuggestions = (keys: string[]) => drop(keys, 'dismissed');
+  const markSaved = (keys: string[]) => drop(keys, 'saved');
 
   return {
-    suggestions, scanned, running, busyFilings,
-    hasSaved: savedAt !== null, savedAt,
+    /** null = the panel is closed. */
+    suggestions: open && (scan || suggestions?.length) ? suggestions : null,
+    scan: scan ?? undefined,
+    note, openTags: openChecks.length, looking, checking, running, busyFilings,
+    hasSaved: savedAt !== null || scan !== null, savedAt,
+    lookForOpen, cancelLook, markSaved,
     fillCase, fillFiling, showSaved, close, deleteSuggestions,
   };
 }

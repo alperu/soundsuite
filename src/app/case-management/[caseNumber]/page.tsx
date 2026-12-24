@@ -1579,7 +1579,7 @@ export default function CaseDetailPage() {
             {parseLoading ? 'Parsing' : `Parse selected (${selectedFiles.size})`}
           </button>
           <button onClick={tagFill.fillCase} disabled={filings.length === 0 || tagFill.running}
-            title="Fill haystack tags — extract filedOn / receivedOn / judgeRef / movantRef / respondentRef / reporterRef from indexed text using the configured AI model."
+            title="Check every tag in the case: what is set, missing or in conflict. This calls no AI model. The panel can then look for filedOn, receivedOn, signedOn, judgeRef, movantRef, respondentRef, reporterRef and clerkRef with the AI model."
             className="inline-flex items-center gap-1 h-7 px-2.5 text-xs font-medium text-white bg-indigo-600 rounded hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
             {tagFill.running ? (
               <svg className="w-3.5 h-3.5 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1590,10 +1590,10 @@ export default function CaseDetailPage() {
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.091 3.091ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456ZM16.894 20.567 16.5 21.75l-.394-1.183a2.25 2.25 0 0 0-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 0 0 1.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 0 0 1.423 1.423l1.183.394-1.183.394a2.25 2.25 0 0 0-1.423 1.423Z" />
               </svg>
             )}
-            <span className="hidden md:inline">{tagFill.running ? 'Filling' : 'Fill haystack tags'}</span>
+            <span className="hidden md:inline">{tagFill.checking ? 'Checking' : tagFill.looking ? 'Looking' : 'Fill haystack tags'}</span>
           </button>
           <button onClick={tagFill.showSaved}
-            disabled={!tagFill.hasSaved || !!tagFill.suggestions?.length}
+            disabled={!tagFill.hasSaved || !!tagFill.suggestions}
             title={tagFill.hasSaved
               ? `Show last batch of AI suggestions (saved ${tagFill.savedAt ? new Date(tagFill.savedAt).toLocaleString() : 'recently'}). No new AI call — re-open the review panel to finish accepting / denying.`
               : 'No saved suggestions yet — run "Fill haystack tags" first.'}
@@ -1816,11 +1816,17 @@ export default function CaseDetailPage() {
           </div>
         )}
       </div>
-      {!!tagFill.suggestions?.length && caseRecord && (
+      {tagFill.suggestions && caseRecord && (
         <TagFillReviewPanel
           caseId={caseRecord.id}
           suggestions={tagFill.suggestions}
-          scanned={tagFill.scanned}
+          scan={tagFill.scan}
+          note={tagFill.note}
+          openTags={tagFill.openTags}
+          looking={tagFill.looking}
+          onLookForOpen={tagFill.lookForOpen}
+          onCancelLook={tagFill.cancelLook}
+          onSavedRows={tagFill.markSaved}
           onClose={tagFill.close}
           onApplied={({ accepted }) => {
             const logId = addLog('Tag fill', `applied ${accepted} change${accepted === 1 ? '' : 's'}`);

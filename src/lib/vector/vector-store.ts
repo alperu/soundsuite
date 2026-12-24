@@ -772,9 +772,15 @@ export class VectorStore {
    * query. Used by code paths that just want to read the indexed text (e.g.
    * tag-fill extractor) — `search()` requires either a vector or FTS input
    * and returns [] otherwise. This method bypasses that constraint.
+   *
+   * A failed read gives [], as if the document had no text. Pass `strict` to
+   * get the error instead.
    */
-  async findByDocument(documentId: string, limit = 60): Promise<SearchResult[]> {
-    if (!this.db || !this.table) return [];
+  async findByDocument(documentId: string, limit = 60, { strict = false } = {}): Promise<SearchResult[]> {
+    if (!this.db || !this.table) {
+      if (strict) throw new Error('the chunk table is not open');
+      return [];
+    }
     try {
       const rows = await this.table
         .query()
@@ -784,6 +790,7 @@ export class VectorStore {
       return rows.map((r) => this.rowToSearchResult(r));
     } catch (error) {
       console.warn(`[VectorStore] findByDocument(${documentId}) failed: ${error instanceof Error ? error.message : String(error)}`);
+      if (strict) throw error;
       return [];
     }
   }

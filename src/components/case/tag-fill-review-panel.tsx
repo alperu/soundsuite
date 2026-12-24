@@ -2,10 +2,9 @@
  * TagFillReviewPanel — slide-over panel for reviewing AI-suggested haystack
  * tag fills before committing them, and for reverting recent applied fills.
  *
- * Mounted by the case-management page when a `haystack-tags-suggestions`
- * CustomEvent fires with a non-empty suggestions array. The panel does NOT
- * run the extractor; it only consumes the response shape defined by
- * Agent E in `/api/cases/[id]/fill-haystack-tags/route.ts`.
+ * The panel does NOT run the extractor; it only consumes the response shape of
+ * `/api/cases/[id]/fill-haystack-tags/route.ts`. With `scan` it also shows one
+ * status for every tag, not only the proposals.
  *
  * Two views:
  *  1. "Suggestions"  — checkbox list per filing/field with diff + confidence.
@@ -29,6 +28,9 @@ import type {
   FillTagsResponse,
   HaystackTagField,
 } from '@/app/api/cases/[id]/fill-haystack-tags/route';
+import type { TagStatus } from '@/lib/tag-fill/tag-checks';
+import { countStatuses, STATUS_LABEL, STATUS_ORDER, TagCheckList } from './tag-check-list';
+import type { TagScan } from './use-tag-fill';
 
 // ────────────────────────────────────────────────────────────────────────────
 // Props
@@ -41,6 +43,16 @@ export interface TagFillReviewPanelProps {
   note?: string;
   /** Number of filings the extractor scanned. */
   scanned?: number;
+  /** One status for every tag of the case. */
+  scan?: TagScan;
+  /** Empty tags that the model has not answered yet. */
+  openTags?: number;
+  /** The model run in progress. */
+  looking?: { done: number; total: number } | null;
+  onLookForOpen?(): void;
+  onCancelLook?(): void;
+  /** Called with the keys of the saved rows, in place of `onDeleteSuggestions`. */
+  onSavedRows?(keys: string[]): void;
   /** Called when the user closes the panel or clicks "Cancel". */
   onClose(): void;
   /** Called after a successful apply so the parent can refresh state. */
@@ -146,6 +158,9 @@ const NOT_UNDONE: Record<string, string> = {
   changed_since_apply: 'the tag changed after this fill, so nothing was undone',
 };
 
+/** A value is stored, and the proposal would replace it. */
+const isConflict = (s: FillTagSuggestion) => s.currentValue != null && s.currentValue !== '';
+
 function rowKey(s: { filingId: string; field: string }): string {
   return `${s.filingId}::${s.field}`;
 }
@@ -199,15 +214,38 @@ function parseRecentFill(row: {
 
 export function TagFillReviewPanel({
   caseId,
-  suggestions,
+  suggestions: allSuggestions,
   note,
   scanned,
+  scan,
+  openTags = 0,
+  looking,
+  onLookForOpen,
+  onCancelLook,
+  onSavedRows,
   onClose,
   onApplied,
   onDeleteSuggestions,
 }: TagFillReviewPanelProps) {
-  // accepted: set of rowKey(s) currently checked.
-  const [accepted, setAccepted] = useState<Set<string>>(() => new Set());
+  const [statusFilter, setStatusFilter] = useState<TagStatus | ''>('');
+  const [tagFilter, setTagFilter] = useState('');
+  const filtered = statusFilter !== '' || tagFilter !== '';
+  /** The proposals in view. Every control below works on these only. */
+  const suggestions = useMemo(
+    () =>
+      allSuggestions.filter(
+        (s) =>
+          (!tagFilter || s.field === tagFilter) &&
+          (!statusFilter || statusFilter === (isConflict(s) ? 'conflict' : 'proposed')),
+      ),
+    [allSuggestions, statusFilter, tagFilter],
+  );
+  /** rowKey of every checked row. */
+  const [checked, setAccepted] = useState<Set<string>>(() => new Set());
+  const accepted = useMemo(
+    () => new Set(suggestions.map(rowKey).filter((k) => checked.has(k))),
+    [suggestions, checked],
+  );
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
   /** rowKey → why the last apply did not save the row. */
@@ -224,29 +262,39 @@ export function TagFillReviewPanel({
 
   // Group suggestions by filing for sectioned rendering.
   const grouped = useMemo(() => {
-    const groups = new Map<string, { title: string; rows: FillTagSuggestion[] }>();
+    const groups = new Map<string, { title: string; rows: FillTagSuggestion[]; checks: TagScan['checks'] }>();
     for (const s of suggestions) {
       const g = groups.get(s.filingId);
       if (g) {
         g.rows.push(s);
       } else {
-        groups.set(s.filingId, { title: s.filingTitle, rows: [s] });
+        groups.set(s.filingId, { title: s.filingTitle, rows: [s], checks: [] });
       }
     }
-    return Array.from(groups.entries()).map(([filingId, v]) => ({
-      filingId,
-      title: v.title,
-      rows: v.rows,
-    }));
-  }, [suggestions]);
+    const proposed = new Set(allSuggestions.map(rowKey));
+    const titles = new Map(scan?.filings.map((f) => [f.filingId, f.filingTitle]));
+    for (const c of scan?.checks ?? []) {
+      if (proposed.has(`${c.filingId}::${c.tag}`)) continue; // shown as a proposal
+      if ((tagFilter && c.tag !== tagFilter) || (statusFilter && c.status !== statusFilter)) continue;
+      const g = groups.get(c.filingId);
+      if (g) g.checks.push(c);
+      else groups.set(c.filingId, { title: titles.get(c.filingId) ?? 'Case record', rows: [], checks: [c] });
+    }
+    const list = Array.from(groups.entries()).map(([filingId, v]) => ({ filingId, ...v }));
+    if (!scan) return list;
+    // Conflicts first, then proposals, then errors, then the rest.
+    const rank = (g: (typeof list)[number]) =>
+      g.rows.some(isConflict) ? 0 : g.rows.length ? 1 : g.checks.some((c) => c.status === 'error') ? 2 : 3;
+    for (const g of list) g.rows.sort((a, b) => Number(isConflict(b)) - Number(isConflict(a)));
+    return list.sort((a, b) => rank(a) - rank(b));
+  }, [suggestions, allSuggestions, scan, statusFilter, tagFilter]);
 
   const totalRows = suggestions.length;
-  const filingCount = grouped.length;
-  const selectedCount = useMemo(
-    () => suggestions.filter((s) => accepted.has(rowKey(s))).length,
-    [suggestions, accepted],
-  );
-  const allSelected = totalRows > 0 && selectedCount === totalRows;
+  const filingCount = scan ? scan.filings.length : grouped.length;
+  const selectedCount = accepted.size;
+  // A conflict replaces a stored value, so the user must pick each one.
+  const selectable = useMemo(() => suggestions.filter((s) => !isConflict(s)), [suggestions]);
+  const allSelected = selectable.length > 0 && selectable.every((s) => accepted.has(rowKey(s)));
   const someSelected = selectedCount > 0 && !allSelected;
 
   const toggleRow = useCallback((key: string) => {
@@ -259,14 +307,14 @@ export function TagFillReviewPanel({
   }, []);
 
   const acceptAll = useCallback(() => {
-    setAccepted(new Set(suggestions.map(rowKey)));
-  }, [suggestions]);
+    setAccepted(new Set(selectable.map(rowKey)));
+  }, [selectable]);
 
   const acceptHighConfidence = useCallback(() => {
     setAccepted(
-      new Set(suggestions.filter((s) => s.confidence === 'high').map(rowKey)),
+      new Set(selectable.filter((s) => s.confidence === 'high').map(rowKey)),
     );
-  }, [suggestions]);
+  }, [selectable]);
 
   const clearAcceptance = useCallback(() => {
     setAccepted(new Set());
@@ -373,15 +421,16 @@ export function TagFillReviewPanel({
       setNotSaved(new Map(failed.map((r) => [rowKey(r), NOT_SAVED[r.reason ?? 'save-failed']])));
       setAccepted(new Set());
       // A saved row must not come back from the stored batch.
-      if (saved.length > 0) onDeleteSuggestions?.(saved);
+      if (saved.length > 0) (onSavedRows ?? onDeleteSuggestions)?.(saved);
       onApplied?.({ accepted: saved.length });
-      if (failed.length === 0) onClose();
+      // With a scan there is more to see than the rows just saved.
+      if (failed.length === 0 && !scan) onClose();
     } catch (e) {
       setApplyError(e instanceof Error ? e.message : 'Network error');
     } finally {
       setApplying(false);
     }
-  }, [accepted, applying, suggestions, caseId, onApplied, onClose, onDeleteSuggestions]);
+  }, [accepted, applying, suggestions, caseId, scan, onApplied, onClose, onDeleteSuggestions, onSavedRows]);
 
   // ── Load recent fills when the user switches to that view ──────────────
   const loadRecent = useCallback(async () => {
@@ -494,7 +543,7 @@ export function TagFillReviewPanel({
         <div className="flex items-center gap-2">
           <h3 className="text-sm font-semibold text-gray-900 flex-1 min-w-0 truncate">
             {view === 'suggestions'
-              ? `Tag-fill suggestions — ${filingCount} filing${filingCount === 1 ? '' : 's'}, ${totalRows} proposal${totalRows === 1 ? '' : 's'}`
+              ? `${scan ? 'Tag check' : 'Tag-fill suggestions'} — ${filingCount} filing${filingCount === 1 ? '' : 's'}, ${totalRows} proposal${totalRows === 1 ? '' : 's'}`
               : 'Recent tag-fill changes'}
           </h3>
           <button
@@ -547,6 +596,30 @@ export function TagFillReviewPanel({
               Scanned {scanned} filing{scanned === 1 ? '' : 's'}
             </span>
           )}
+          {view === 'suggestions' && looking && (
+            <span className="ml-auto flex min-w-0 items-center gap-2 text-[11px] text-gray-500">
+              <span className="truncate">Looking: {looking.done} of {looking.total} filings</span>
+              <button
+                type="button"
+                onClick={onCancelLook}
+                aria-label="Cancel the search"
+                title="Stop after this filing. Rows already found stay."
+                className="h-6 shrink-0 px-2 text-xs text-gray-700 rounded border border-gray-200 hover:bg-gray-50 transition-colors"
+              >
+                Stop
+              </button>
+            </span>
+          )}
+          {view === 'suggestions' && !looking && openTags > 0 && (
+            <button
+              type="button"
+              onClick={onLookForOpen}
+              title="Ask the AI model for the empty tags, one filing at a time. Nothing is saved until you apply it."
+              className="ml-auto h-6 min-w-0 truncate px-2 text-xs text-indigo-700 rounded border border-indigo-300 hover:bg-indigo-50 transition-colors"
+            >
+              Look for {openTags} open tag{openTags === 1 ? '' : 's'}
+            </button>
+          )}
         </div>
 
         {/* Selection controls (left) + delete (right) */}
@@ -557,7 +630,7 @@ export function TagFillReviewPanel({
               title={
                 allSelected
                   ? 'Deselect every checked row (does not dismiss the panel)'
-                  : 'Select every row'
+                  : 'Select every row, except those that would replace a stored value'
               }
             >
               <input
@@ -568,7 +641,7 @@ export function TagFillReviewPanel({
                   if (el) el.indeterminate = someSelected;
                 }}
                 checked={allSelected}
-                onChange={allSelected ? clearAcceptance : acceptAll}
+                onChange={allSelected || selectable.length === 0 ? clearAcceptance : acceptAll}
                 aria-label={`Select all suggestions, ${selectedCount} of ${totalRows} selected`}
                 className="h-3.5 w-3.5 shrink-0 rounded text-indigo-600"
               />
@@ -601,6 +674,33 @@ export function TagFillReviewPanel({
           </div>
         )}
 
+        {scan && view === 'suggestions' && (
+          <div className="mt-2 flex items-center gap-2 text-xs text-gray-700">
+            <select
+              aria-label="Status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as TagStatus | '')}
+              className="h-7 min-w-0 flex-1 rounded border border-gray-200 bg-white px-1.5"
+            >
+              <option value="">All statuses</option>
+              {STATUS_ORDER.map((s) => (
+                <option key={s} value={s}>{STATUS_LABEL[s]}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Tag"
+              value={tagFilter}
+              onChange={(e) => setTagFilter(e.target.value)}
+              className="h-7 min-w-0 flex-1 rounded border border-gray-200 bg-white px-1.5"
+            >
+              <option value="">All tags</option>
+              {[...new Set(scan.checks.map((c) => c.tag))].sort().map((t) => (
+                <option key={t} value={t}>{t}</option>
+              ))}
+            </select>
+          </div>
+        )}
+
         {note && view === 'suggestions' && (
           <p className="mt-2 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1">
             {note}
@@ -611,17 +711,28 @@ export function TagFillReviewPanel({
       {/* Body */}
       <div className="flex-1 min-h-0 overflow-y-auto">
         {view === 'suggestions' ? (
-          totalRows === 0 ? (
+          totalRows === 0 && !scan ? (
             <div className="p-4 text-sm text-gray-500">
               No suggestions to review.
             </div>
           ) : (
             <div className="divide-y divide-gray-100">
+              {scan && <ScanSummary scan={scan} />}
+              {scan && allSuggestions.length === 0 && (
+                <p className="px-3 py-2 text-xs text-gray-700">
+                  Nothing to propose.{openTags > 0 && ' The AI model has not looked for the open tags yet.'}
+                </p>
+              )}
+              {filtered && grouped.length === 0 && (
+                <p className="px-3 py-2 text-xs text-gray-500">No tags match these filters.</p>
+              )}
               {grouped.map((g) => (
                 <SuggestionGroup
                   key={g.filingId}
                   title={g.title}
                   rows={g.rows}
+                  checks={g.checks}
+                  unfold={filtered}
                   accepted={accepted}
                   expanded={expanded}
                   notSaved={notSaved}
@@ -684,6 +795,10 @@ export function TagFillReviewPanel({
 interface SuggestionGroupProps {
   title: string;
   rows: FillTagSuggestion[];
+  /** The tags of this filing with no proposal. */
+  checks: TagScan['checks'];
+  /** Show them all, with nothing folded. */
+  unfold: boolean;
   accepted: Set<string>;
   expanded: Set<string>;
   notSaved: Map<string, string>;
@@ -695,6 +810,8 @@ interface SuggestionGroupProps {
 function SuggestionGroup({
   title,
   rows,
+  checks,
+  unfold,
   accepted,
   expanded,
   notSaved,
@@ -703,7 +820,7 @@ function SuggestionGroup({
   onDeleteRow,
 }: SuggestionGroupProps) {
   return (
-    <div className="px-3 py-2">
+    <div className="px-3 py-2" role="group" aria-label={title}>
       <div className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 mb-1.5 truncate" title={title}>
         {title}
       </div>
@@ -733,6 +850,14 @@ function SuggestionGroup({
                   {row.field}
                 </span>
                 <FieldInfoBubble field={row.field} />
+                {isConflict(row) && (
+                  <span
+                    title="The filing has another value. Check this box only if the new value is right."
+                    className="px-1.5 py-0.5 rounded border border-red-200 bg-red-50 text-[10px] font-medium uppercase tracking-wider text-red-700"
+                  >
+                    conflict
+                  </span>
+                )}
                 <span
                   className={`ml-auto px-1.5 py-0.5 rounded border text-[10px] font-medium uppercase tracking-wider ${confidencePill(row.confidence)}`}
                 >
@@ -796,6 +921,20 @@ function SuggestionGroup({
           );
         })}
       </div>
+      <TagCheckList checks={checks} unfold={unfold} formatValue={formatValue} />
+    </div>
+  );
+}
+
+function ScanSummary({ scan }: { scan: TagScan }) {
+  const withErrors = new Set(scan.checks.filter((c) => c.status === 'error').map((c) => c.filingId));
+  for (const f of scan.filings) if (f.text === 'error') withErrors.add(f.filingId);
+  const count = (text: string) => scan.filings.filter((f) => f.text === text).length;
+  const read = count('read');
+  return (
+    <div className="px-3 py-2 text-[11px] text-gray-500">
+      <p>{read} filing{read === 1 ? '' : 's'} read, {count('no-text')} with no text, {withErrors.size} with errors</p>
+      <p>{scan.checks.length} tags: {countStatuses(scan.checks)}</p>
     </div>
   );
 }
