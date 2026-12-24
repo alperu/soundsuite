@@ -1,7 +1,8 @@
 /**
  * Every link to a person: the 13 foreign keys, and the person tags.
  *
- * Merge moves the links. Delete refuses while there is one.
+ * Merge moves the links. Delete refuses while there is one. The picker reads
+ * them to show the people of a case first.
  */
 import { REF_TARGET_TABLE } from '@/lib/haystack/ref-keys'
 import { recoverTagObject, refToId } from '@/lib/haystack/refs'
@@ -119,4 +120,43 @@ export async function movePersonLinks(tx: Db, ids: string[], to: string): Promis
     })
   }
   return { records: rows.length, roles: rows.filter((r) => r.columns.includes('personId')).length }
+}
+
+/** The people that a tag value links to. */
+function peopleIn(key: string, value: unknown, known: Set<string>): string[] {
+  const id = personIn(key, value, known)
+  if (id) return [id]
+  if (Array.isArray(value)) return value.flatMap((v) => peopleIn(key, v, known))
+  if (value && typeof value === 'object') {
+    return Object.entries(value).flatMap(([k, v]) => peopleIn(k, v, known))
+  }
+  return []
+}
+
+/** The ids of the people that a case names: in its own tags, on its filings, and in its roles. */
+export async function peopleOfCase(db: Db & { person: unknown }, caseId: string): Promise<string[]> {
+  const read = (table: Table | 'person', where?: object): Promise<Array<Tags & { id: string }>> =>
+    (db[table] as any).findMany({ where })
+  const known = new Set((await read('person')).map((p) => p.id))
+  const motions = await read('motion', { filing: { caseId } })
+  const rows: Partial<Record<Table, Tags[]>> = {
+    motion: motions,
+    case: await read('case', { id: caseId }),
+    motionAttachment: await read('motionAttachment', { caseId }),
+    motionEvent: await read('motionEvent', { caseId }),
+    clerksRecord: await read('clerksRecord', { caseId }),
+    reportersRecord: await read('reportersRecord', { caseId }),
+    hearing: await read('hearing', { cases: { some: { caseId } } }),
+    personRole: await read('personRole', {
+      OR: [{ scopeKind: 'case', scopeId: caseId }, { scopeKind: 'motion', scopeId: { in: motions.map((m) => m.id) } }],
+    }),
+  }
+  const found = new Set<string>()
+  for (const table of TABLES) {
+    for (const row of rows[table] ?? []) {
+      for (const c of PERSON_COLUMNS[table]) if (known.has(row[c] as string)) found.add(row[c] as string)
+      for (const id of peopleIn('', recoverTagObject(row.tags), known)) found.add(id)
+    }
+  }
+  return [...found]
 }

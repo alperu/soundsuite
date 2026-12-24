@@ -40,6 +40,8 @@ beforeEach(() => {
       return reply({ meta: { ver: '3.0' }, cols: [], rows: [{ id: '@f1' }] });
     }
     if (url.includes('/people/courts')) return reply({ courts: [] });
+    if (url === '/api/cases/c1/people') return reply({ personIds: ['p-omar'] });
+    if (url === '/api/personas') return reply({ persona: { id: 'p-new', displayName: body.displayName, markers: [] } }, 201);
     return reply({ meta: { ver: '3.0' }, cols: [], rows: PEOPLE });
   });
 });
@@ -93,6 +95,26 @@ describe('AddFilingDialog', () => {
     expect(JSON.stringify(commits[0].body)).toContain('"authoredBy":"@p-jane"');
     expect(JSON.stringify(commits[0].body)).toContain('"filedOn":"2020-01-02"');
     expect(onAdded).toHaveBeenCalledWith('d1');
+  });
+
+  it('makes a person from the form, picks it, and keeps the other fields', async () => {
+    open();
+    await detected();
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'My title' } });
+    fireEvent.change(screen.getByLabelText('Filed on'), { target: { value: '2020-01-02' } });
+    fireEvent.click(screen.getByLabelText('Filed by'));
+    await screen.findByText('In this case');
+    fireEvent.change(screen.getByPlaceholderText(/search person/i), { target: { value: 'New Person' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Create "New Person"' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create Persona' }));
+    await waitFor(() => expect(screen.getByLabelText('Filed by').textContent).toBe('New Person'));
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('My title');
+    expect((screen.getByLabelText('Filed on') as HTMLInputElement).value).toBe('2020-01-02');
+    expect(typeSelect().value).toBe('Response');
+    expect(onClose).not.toHaveBeenCalled();
+    submit();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(JSON.stringify(sent(/\/commit/, 'PUT')[0].body)).toContain('"authoredBy":"@p-new"');
   });
 
   it('makes one filing when the parse fails and the user tries again', async () => {

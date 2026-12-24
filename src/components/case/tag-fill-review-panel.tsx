@@ -761,6 +761,7 @@ export function TagFillReviewPanel({
               {grouped.map((g) => (
                 <SuggestionGroup
                   key={g.filingId}
+                  caseId={caseId}
                   title={g.title}
                   rows={g.rows}
                   checks={g.checks}
@@ -826,6 +827,7 @@ export function TagFillReviewPanel({
 // ────────────────────────────────────────────────────────────────────────────
 
 interface SuggestionGroupProps {
+  caseId: string;
   title: string;
   rows: FillTagSuggestion[];
   /** The tags of this filing with no proposal. */
@@ -842,6 +844,7 @@ interface SuggestionGroupProps {
 }
 
 function SuggestionGroup({
+  caseId,
   title,
   rows,
   checks,
@@ -931,7 +934,7 @@ function SuggestionGroup({
                 )}
               </div>
               {row.personSeed && (
-                <PersonChoices seed={row.personSeed} onChoose={(choice) => onChoosePerson(key, choice)} />
+                <PersonChoices caseId={caseId} seed={row.personSeed} onChoose={(choice) => onChoosePerson(key, choice)} />
               )}
               {notSaved.has(key) && (
                 <p role="alert" className="mt-1 text-[11px] text-red-700">{notSaved.get(key)}</p>
@@ -967,7 +970,8 @@ function SuggestionGroup({
 }
 
 /** Use a match, pick another person, or create a new one. */
-function PersonChoices({ seed, onChoose }: {
+function PersonChoices({ caseId, seed, onChoose }: {
+  caseId: string;
   seed: NonNullable<FillTagSuggestion['personSeed']>;
   onChoose(choice: PersonChoice): void;
 }) {
@@ -991,6 +995,7 @@ function PersonChoices({ seed, onChoose }: {
       {anchor && (
         <RefPicker
           refTarget="person"
+          caseId={caseId}
           value={null}
           onChange={(next, name) => {
             if (typeof next === 'string') choose({ id: next.replace(/^@/, ''), name: name ?? next });

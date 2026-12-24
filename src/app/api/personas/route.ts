@@ -1,10 +1,12 @@
 /**
  * GET  /api/personas — list with tag filters, displayName search, pagination.
  * POST /api/personas — create a Persona (Person with intrinsic markers).
+ *   With `checkDoubles`, it answers 409 and the likely doubles, and makes nobody.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db/prisma'
+import { findDedupMatches } from '@/lib/personas/dedup'
 
 export const dynamic = 'force-dynamic'
 
@@ -161,12 +163,24 @@ export async function POST(req: NextRequest) {
       jurisdiction,
       intrinsicTags = {},
       markers,
+      checkDoubles,
     } = body ?? {}
     if (!displayName || typeof displayName !== 'string') {
       return NextResponse.json(
         { error: 'invalid_request', message: 'displayName required' },
         { status: 400 },
       )
+    }
+    if (checkDoubles) {
+      const found = await findDedupMatches({ displayName, email, barNumber })
+      if (found.length > 0) {
+        const people = await prisma.person.findMany({ where: { id: { in: found.map((m) => m.personId) } } })
+        const matches = found.flatMap(({ personId, reason }) => {
+          const p = people.find((x) => x.id === personId)
+          return p ? [{ persona: materialize(p as unknown as PersonRow), reason }] : []
+        })
+        return NextResponse.json({ error: 'likely_doubles', matches }, { status: 409 })
+      }
     }
     const tagBag: Record<string, true> = { person: true }
     // Accept both legacy `intrinsicTags: { lawyer: true }` and the newer

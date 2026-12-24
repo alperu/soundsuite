@@ -190,5 +190,113 @@ maybe('RefPicker', () => {
       fireEvent.keyDown(input, { key: 'Enter' });
       await waitFor(() => expect(onChange).toHaveBeenCalledWith('@person-far', 'Far Sample'));
     });
+
+    describe('people of the case, and a new person', () => {
+      const JANE = { id: 'p-jane', displayName: 'Jane Sample', markers: [] };
+      const NEW = { id: 'p-new', displayName: 'Jane Q. Sample', markers: [] };
+      let posts: any[];
+      const casePicker = (rows: unknown[], inCase: string[], props = {}) => {
+        posts = [];
+        (global as any).fetch = jest.fn(async (url: string, init?: RequestInit) => {
+          if (url === '/api/personas') {
+            posts.push(JSON.parse(String(init?.body)));
+            const doubles = posts.at(-1).checkDoubles;
+            return doubles
+              ? { ok: false, status: 409, json: async () => ({ error: 'likely_doubles', matches: [{ persona: JANE, reason: 'name-tokens' }] }) }
+              : { ok: true, status: 201, json: async () => ({ persona: NEW }) };
+          }
+          return {
+            ok: true, status: 200,
+            json: async () => url === '/api/cases/c1/people' ? { personIds: inCase }
+              : url.includes('/people/courts') ? { courts: [] }
+              : { rows },
+          };
+        });
+        const onChange = jest.fn();
+        const onClose = jest.fn();
+        render(<RefPicker refTarget="person" caseId="c1" value={null} onChange={onChange} onClose={onClose} {...props} />);
+        return { onChange, onClose };
+      };
+      const openCreate = async (name: string) => {
+        fireEvent.change(screen.getByPlaceholderText(/search person/i), { target: { value: name } });
+        fireEvent.click(await screen.findByRole('button', { name: `Create "${name}"` }));
+        expect((await screen.findByPlaceholderText('e.g. Jane Doe') as HTMLInputElement).value).toBe(name);
+      };
+
+      it('puts the 3 people of the case first, and still shows all 30', async () => {
+        casePicker(MANY, ['person-20', 'person-05', 'person-11']);
+        await screen.findByText('In this case');
+        expect(names().slice(0, 4)).toEqual(['Sample 05', 'Sample 11', 'Sample 20', 'Sample 00']);
+        expect(names()).toHaveLength(30);
+        expect(screen.getByText('Everyone else')).toBeTruthy();
+      });
+
+      it('picks with Enter the person that is shown first', async () => {
+        const { onChange } = casePicker(MANY, ['person-20']);
+        await screen.findByText('In this case');
+        fireEvent.keyDown(screen.getByPlaceholderText(/search person/i), { key: 'Enter' });
+        expect(onChange).toHaveBeenCalledWith('@person-20', 'Sample 20');
+      });
+
+      it('shows a plain list when the case names nobody', async () => {
+        casePicker(MANY, []);
+        await screen.findByText('Sample 00');
+        expect(names()).toHaveLength(30);
+        expect(screen.queryByText('In this case')).toBeNull();
+        expect(screen.queryByText('Everyone else')).toBeNull();
+      });
+
+      it('shows the likely double before it makes a person, and uses that one', async () => {
+        const { onChange, onClose } = casePicker([], []);
+        await openCreate('Jane Q. Sample');
+        fireEvent.click(screen.getByRole('button', { name: 'Create Persona' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Use Jane Sample' }));
+        expect(onChange).toHaveBeenCalledWith('@p-jane', 'Jane Sample');
+        expect(onClose).toHaveBeenCalled();
+        expect(posts).toEqual([expect.objectContaining({ checkDoubles: true })]);
+      });
+
+      it('makes the new person when the user says so, and picks it', async () => {
+        const { onChange } = casePicker([], []);
+        await openCreate('Jane Q. Sample');
+        fireEvent.click(screen.getByRole('button', { name: 'Create Persona' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Create anyway' }));
+        await waitFor(() => expect(onChange).toHaveBeenCalledWith('@p-new', 'Jane Q. Sample'));
+        expect(posts).toHaveLength(2);
+      });
+
+      it('looks again when the name changes after a warning', async () => {
+        casePicker([], []);
+        await openCreate('Jane Q. Sample');
+        fireEvent.click(screen.getByRole('button', { name: 'Create Persona' }));
+        await screen.findByRole('button', { name: 'Create anyway' });
+        fireEvent.change(screen.getByPlaceholderText('e.g. Jane Doe'), { target: { value: 'Jane R. Sample' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Create Persona' }));
+        await waitFor(() => expect(posts).toHaveLength(2));
+        expect(posts[1]).toMatchObject({ displayName: 'Jane R. Sample', checkDoubles: true });
+        await screen.findByRole('button', { name: 'Create anyway' });
+      });
+
+      it('closes only the create window on Escape and on a click outside it', async () => {
+        const { onClose } = casePicker([], []);
+        await openCreate('New Name');
+        fireEvent.keyDown(screen.getByPlaceholderText('e.g. Jane Doe'), { key: 'Escape' });
+        expect(screen.queryByPlaceholderText('e.g. Jane Doe')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Create "New Name"' }));
+        const backdrop = screen.getByPlaceholderText('e.g. Jane Doe').closest('form')!.parentElement!;
+        fireEvent.mouseDown(backdrop);
+        fireEvent.click(backdrop);
+        expect(screen.queryByPlaceholderText('e.g. Jane Doe')).toBeNull();
+        expect(onClose).not.toHaveBeenCalled();
+        expect(screen.getByPlaceholderText(/search person/i)).toBeTruthy();
+      });
+
+      it('offers no new record for other lists', async () => {
+        casePicker([], [], { refTarget: 'motion' });
+        fireEvent.change(screen.getByPlaceholderText(/search motion/i), { target: { value: 'x' } });
+        await screen.findByText('No matches.');
+        expect(screen.queryByRole('button', { name: /^Create/ })).toBeNull();
+      });
+    });
   });
 });

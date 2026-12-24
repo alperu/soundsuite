@@ -54,7 +54,8 @@ async function send(url: string, method: string, body: unknown) {
   return data;
 }
 
-function PersonField({ label, marker, value, onChange }: {
+function PersonField({ caseId, label, marker, value, onChange }: {
+  caseId: string;
   label: string;
   marker?: 'judge';
   value: Person | null;
@@ -83,6 +84,7 @@ function PersonField({ label, marker, value, onChange }: {
         <RefPicker
           refTarget="person"
           personMarker={marker}
+          caseId={caseId}
           value={value?.id ?? null}
           onChange={(next, name) =>
             onChange(typeof next === 'string' ? { id: next, name: name ?? next } : null)}
@@ -301,11 +303,11 @@ export function AddFilingDialog({
               </>
             )}
             <div className="grid grid-cols-2 gap-x-3">
-              <PersonField label="Filed by" value={filedBy} onChange={setFiledBy} />
+              <PersonField caseId={caseId} label="Filed by" value={filedBy} onChange={setFiledBy} />
               <DateField label="Filed on" value={filedOn} onChange={setFiledOn} />
               {isSigned(type) && (
                 <>
-                  <PersonField label="Signed by" marker="judge" value={signedBy} onChange={setSignedBy} />
+                  <PersonField caseId={caseId} label="Signed by" marker="judge" value={signedBy} onChange={setSignedBy} />
                   <DateField label="Signed on" value={signedOn} onChange={setSignedOn} />
                 </>
               )}

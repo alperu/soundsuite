@@ -219,10 +219,10 @@ export default function PersonasPage() {
       <PersonaCreateModal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
-        onCreated={(p) => {
+        onCreated={(p, existed) => {
           setCreateOpen(false);
           // Optimistically prepend; refetch will reconcile
-          setPersonas((cur) => [p, ...cur]);
+          if (!existed) setPersonas((cur) => [p, ...cur]);
           setSelected(p);
         }}
       />

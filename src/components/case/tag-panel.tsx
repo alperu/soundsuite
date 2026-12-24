@@ -618,6 +618,7 @@ export function TagPanel({ entityKind, entityId, entityLabel, onRename, embedded
           personMarker={inferPersonMarker(pickerFor.spec.name)}
           scopeFilter={inferScopeFilter(pickerFor.spec.name, pickerFor.spec.refTarget as RefTarget | undefined, entityKind, draft, record)}
           scopeCaseId={inferScopeCaseId(pickerFor.spec.refTarget as RefTarget | undefined, draft, record)}
+          caseId={(entityKind === 'case' ? entityId : canonRefId(draft?.caseRef ?? record?.caseRef)) ?? undefined}
           excludeIds={selfExcludeIds(pickerFor.spec.refTarget as RefTarget, entityKind, entityId)}
           value={refValueToPickerValue(
             (editMode ? draft[pickerFor.spec.name] : record?.[pickerFor.spec.name]) as unknown,

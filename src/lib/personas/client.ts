@@ -169,6 +169,8 @@ export interface CreatePersonaBody {
   barNumber?: string | null;
   jurisdiction?: string | null;
   markers?: IntrinsicMarker[];
+  /** Make nobody when a likely double exists. The 409 error body then holds `matches`. */
+  checkDoubles?: boolean;
 }
 
 export async function createPersona(body: CreatePersonaBody): Promise<Persona> {
