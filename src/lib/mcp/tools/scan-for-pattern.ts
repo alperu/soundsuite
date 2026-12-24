@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { BaseMCPTool } from './base-tool';
 import {
   ToolMetadata,
@@ -7,7 +8,7 @@ import {
 import { SearchQuery, SearchResult, MatchQuery, Operator } from '../../vector/vector-store';
 import { buildRecordCitationInput } from '../../citations/record-citation-input';
 import { attachMotionIds } from '../motion-resolution';
-import { resolveCaseScope, caseScopeFilter, caseScopeIds, type CaseScope } from '../case-scope';
+import { resolveCaseScope, caseScopeFilter, caseScopeIds } from '../case-scope';
 import { getCorpusDenominator, provenAbsenceClause } from '../corpus-denominator';
 import { buildCaseCitationContexts, defaultCitationContext, type CaseCitationContext } from '../case-citation-context';
 
@@ -585,18 +586,37 @@ function preparePattern(
   };
 }
 
-/** Cursor payload. Opaque to callers; validated against the pattern on reuse. */
+/** Cursor payload. Opaque to callers; validated against the query on reuse. */
 interface ScanCursor {
   s: ScanStrategy;
   /** `fts+regex`: index into the matched list. `full-scan`: row offset. */
   o: number;
-  /** Pattern fingerprint — a cursor from another query must not silently page. */
+  /** Query fingerprint — a cursor from another query must not silently page. */
   p: string;
 }
 
-function cursorKey(pattern: string, scope?: CaseScope): string {
-  const ids = scope ? caseScopeIds(scope) : [];
-  return `${pattern}|${ids.join(',')}`.slice(0, 200);
+/**
+ * Everything that decides WHICH rows match. A new filter goes here, or a cursor
+ * from another query would be accepted and skip rows. `limit` stays out: a
+ * caller may change the page size between pages.
+ */
+interface ScanQueryIdentity {
+  pattern: string;
+  caseIds: string[];
+  whereClauses: string[];
+  mode: 'phrase' | 'keyword';
+  linePermissive: boolean;
+  fold: boolean;
+}
+
+/** Pass resolved defaults: an omitted `fold` and `fold: true` are one query. */
+function cursorKey(q: ScanQueryIdentity): string {
+  const identity: ScanQueryIdentity = {
+    ...q,
+    caseIds: [...q.caseIds].sort(),
+    whereClauses: [...q.whereClauses].sort(),
+  };
+  return createHash('sha256').update(JSON.stringify(identity)).digest('base64url');
 }
 
 function encodeCursor(c: ScanCursor): string {
@@ -849,12 +869,20 @@ export class ScanForPatternTool extends BaseMCPTool<
 
     context.logger.info('Handling scan_for_pattern', { pattern, caseCount: scopeIds.length, limit });
 
-    // Resume a previous page. A cursor minted for a different pattern/case
-    // would silently page through the wrong answer, so reject it outright.
+    // Resume a previous page. A cursor minted for a different query would
+    // silently page through the wrong answer, so reject it outright.
+    const queryKey = cursorKey({
+      pattern,
+      caseIds: scopeIds,
+      whereClauses: whereClauses ?? [],
+      mode,
+      linePermissive,
+      fold: foldEnabled,
+    });
     let cursor: ScanCursor | null = null;
     if (params.cursor) {
       cursor = decodeCursor(params.cursor);
-      if (!cursor || cursor.p !== cursorKey(pattern, scope)) {
+      if (!cursor || cursor.p !== queryKey) {
         const err: any = new Error('Invalid or mismatched cursor for this pattern');
         err.code = 'INVALID_PARAMS';
         throw err;
@@ -1066,7 +1094,7 @@ export class ScanForPatternTool extends BaseMCPTool<
       scanned = scan.scanned;
       truncated = scan.truncated;
       if (scan.nextOffset !== null) {
-        nextCursor = encodeCursor({ s: 'full-scan', o: scan.nextOffset, p: cursorKey(pattern, scope) });
+        nextCursor = encodeCursor({ s: 'full-scan', o: scan.nextOffset, p: queryKey });
       }
       await noteFullScanAbsence(scan);
     } else {
@@ -1128,7 +1156,7 @@ export class ScanForPatternTool extends BaseMCPTool<
         truncated = scan.truncated;
         candidatePool = 0;
         if (scan.nextOffset !== null) {
-          nextCursor = encodeCursor({ s: 'full-scan', o: scan.nextOffset, p: cursorKey(pattern, scope) });
+          nextCursor = encodeCursor({ s: 'full-scan', o: scan.nextOffset, p: queryKey });
         }
         await noteFullScanAbsence(scan);
       } else {
@@ -1212,7 +1240,7 @@ export class ScanForPatternTool extends BaseMCPTool<
           candidatePool = searchResults.length;
           await noteFullScanAbsence(scan);
           if (scan.nextOffset !== null) {
-            nextCursor = encodeCursor({ s: 'full-scan', o: scan.nextOffset, p: cursorKey(pattern, scope) });
+            nextCursor = encodeCursor({ s: 'full-scan', o: scan.nextOffset, p: queryKey });
           }
         } else {
           if (poolCapped) {
@@ -1225,7 +1253,7 @@ export class ScanForPatternTool extends BaseMCPTool<
             nextCursor = encodeCursor({
               s: 'fts+regex',
               o: pageOffset + limit,
-              p: cursorKey(pattern, scope),
+              p: queryKey,
             });
           }
         }

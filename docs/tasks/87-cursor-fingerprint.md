@@ -1,6 +1,6 @@
 # A cursor must belong to one query
 
-**Status:** Proposed · **Effort:** XS · **Priority:** P1 · **Created:** 2026-12-24
+**Status:** Done (2026-12-24, not deployed) · **Effort:** XS · **Priority:** P1 · **Created:** 2026-12-24
 **Report:** [`REPORT-v18-citation-check-field-report.md`](../MCP-Improvements/REPORT-v18-citation-check-field-report.md)
 **Depends on:** nothing. Ship it before [task 89](./89-page-filter-and-its-denominator.md)
 
@@ -33,9 +33,9 @@ Use a SHA-256 hash of everything that changes which rows match.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Hash the full pattern, sorted case ids, `whereClauses`, `mode`, `linePermissive` and `fold`. | ☐ |
-| 2 | Leave out `limit`. A caller may change the page size between pages. | ☐ |
-| 3 | Build the key from one object, so later filters (task 89) and phrase lists ([task 92](./92-status-for-each-phrase.md)) cannot be forgotten. | ☐ |
+| 1 | Hash the full pattern, sorted case ids, `whereClauses`, `mode`, `linePermissive` and `fold`. | ✅ `cursorKey` in `scan-for-pattern.ts`. It hashes the resolved values, so an omitted `fold` and `fold: true` are one query. |
+| 2 | Leave out `limit`. A caller may change the page size between pages. | ✅ Tested with another `limit`. |
+| 3 | Build the key from one object, so later filters (task 89) and phrase lists ([task 92](./92-status-for-each-phrase.md)) cannot be forgotten. | ✅ The key is built from one typed object, `ScanQueryIdentity`. |
 
 ## Risks
 
@@ -44,12 +44,14 @@ Use a SHA-256 hash of everything that changes which rows match.
 
 ## Acceptance
 
-| Check | Expected | Today |
+| Check | Expected | Before this task |
 |---|---|---|
 | Pattern over 200 characters, cursor from case A, used with case B | `INVALID_PARAMS` | Fails: accepted |
 | Short pattern, same cursor, other `whereClauses` | `INVALID_PARAMS` | Fails: accepted |
 | Short pattern, same cursor, `linePermissive` changed | `INVALID_PARAMS` | Fails: accepted |
 | The same query with another `limit` | Works | Passes; must stay so |
+
+All rows pass now: `scan-for-pattern-regex.test.ts`, "a cursor belongs to one query".
 
 ## Out of scope
 

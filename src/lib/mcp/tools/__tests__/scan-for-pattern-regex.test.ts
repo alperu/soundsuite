@@ -304,6 +304,60 @@ describe('scan_for_pattern — true regex recall', () => {
     ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
   });
 
+  describe('a cursor belongs to one query (task 87)', () => {
+    const LONG = `unbeknownst|${Array.from({ length: 30 }, (_, i) => `synthetic${i}`).join('|')}`;
+    const anyCase = (h: Harness) => {
+      (h.context.database as any).case.findMany = jest.fn(async ({ where }: any) =>
+        where.id.in.map((id: string) => ({ id })),
+      );
+      return h;
+    };
+    const firstCursor = async (h: Harness, params: any): Promise<string> => {
+      const page1: any = await run(tool, h, { limit: 3, ...params });
+      expect(page1.nextCursor).toBeDefined();
+      return page1.nextCursor;
+    };
+
+    it('rejects a cursor from another case when the pattern is over 200 characters', async () => {
+      const h = anyCase(makeHarness());
+      expect(LONG.length).toBeGreaterThan(200);
+      const cursor = await firstCursor(h, { pattern: LONG, caseId: 'case-a' });
+      await expect(
+        run(tool, h, { pattern: LONG, caseId: 'case-b', limit: 3, cursor }),
+      ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    });
+
+    it.each([
+      ['whereClauses', { whereClauses: ['filing_type = "ORDER"'] }],
+      ['linePermissive', { linePermissive: false }],
+      ['fold', { fold: false }],
+      ['mode', { mode: 'keyword' }],
+    ])('rejects a cursor when %s changed', async (_name, changed) => {
+      const h = makeHarness();
+      const base = { pattern: 'unbeknownst', whereClauses: ['filing_type = "MOTION"'] };
+      const cursor = await firstCursor(h, base);
+      await expect(
+        run(tool, h, { ...base, ...changed, limit: 3, cursor }),
+      ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    });
+
+    it('accepts another limit, defaults written out, and the case ids in another order', async () => {
+      const h = anyCase(makeHarness());
+      const cursor = await firstCursor(h, { pattern: 'unbeknownst', caseIds: ['case-a', 'case-b'] });
+      const page2: any = await run(tool, h, {
+        pattern: 'unbeknownst',
+        caseIds: ['case-b', 'case-a'],
+        mode: 'phrase',
+        linePermissive: true,
+        fold: true,
+        whereClauses: [],
+        limit: 20,
+        cursor,
+      });
+      expect(page2.results).toHaveLength(4);
+    });
+  });
+
   it('caps a page but not the answer', async () => {
     const h = makeHarness();
     const res = await run(tool, h, { pattern: '[Uu]nbeknownst', limit: 5000 });
