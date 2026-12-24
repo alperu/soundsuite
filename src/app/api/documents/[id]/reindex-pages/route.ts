@@ -577,6 +577,15 @@ export async function POST(
       }
       scheduleIndexUpdate();
 
+      try {
+        const { refreshPageScores } = await import('@/lib/ingestion/readiness/refresh-page-scores');
+        await refreshPageScores({ database: prisma as any, store: vectorStore, documentId: id, pages });
+      } catch (err) {
+        logger.warn('Page scores were not refreshed (non-fatal)', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+
       // Cleanup
       await ocrEngine.terminate();
       await exhibitExtractor.terminate();

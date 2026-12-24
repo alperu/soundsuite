@@ -27,13 +27,47 @@
 import type { ToolExecutionContext } from './tool-types';
 import { lancedbPath } from '@/lib/profiles';
 import { sqlTextList } from '../vector/where-clause';
+import { hasLiveChunks } from '../document-status';
+import { pagesKnownWithoutText, type PartialDetectionPrisma } from '../ingestion/partial-detection';
 
 const CHUNKS_TABLE = 'chunks';
 
 /** Denominators are stable over a scan's paging window; re-reading per page is waste. */
 const CACHE_TTL_MS = 60_000;
 
-export interface CorpusDenominator {
+/**
+ * Pages of the indexed documents (docs/tasks/96). INDEXED means that a document has
+ * at least one chunk, so a page of it can still be outside every search.
+ */
+export interface PageFigures {
+  pagesTotal: number;
+  pagesWithChunk: number;
+  /** No chunk: the page is known to be blank, or an image with no text. It was not searched. */
+  pagesNoText: number;
+  /** No chunk, and nothing says why. */
+  pagesUnexplained: number;
+  /** Indexed documents whose page count is not known. The figures leave them out. */
+  documentsWithoutPageCount?: number;
+}
+
+/** `pages: null` never means 0: the reason says why the figures are not known. */
+export interface PageFiguresResult {
+  pages: PageFigures | null;
+  pagesUnavailableReason?: string;
+}
+
+/** One indexed document, with its pages that have no chunk. */
+export interface DocumentPages {
+  documentId: string;
+  caseId: string;
+  fileName: string;
+  pageCount: number | null;
+  noTextPages: number[];
+  unexplainedPages: number[];
+}
+
+export interface CorpusDenominator extends Partial<PageFiguresResult> {
+  /** Documents with live chunks. A document under page repair is one of them. */
   documentsIndexed: number;
   documentsTotal: number;
   /** Indexed chunks in scope. `null` when the vector table could not be read. */
@@ -71,6 +105,103 @@ const cache = new Map<string, CacheEntry>();
 /** Exposed for tests — the cache is process-wide and would otherwise leak between cases. */
 export function clearCorpusDenominatorCache(): void {
   cache.clear();
+  pageCache = null;
+}
+
+let pageCache: { path: string; documents: DocumentPages[]; expires: number } | null = null;
+
+/**
+ * Each indexed document, with its pages that no search can read. What has a chunk
+ * comes from LanceDB. PageCache and PageScore only explain a gap.
+ */
+export async function getDocumentPages(
+  context: ToolExecutionContext,
+): Promise<{ documents: DocumentPages[] } | { documents: null; reason: string }> {
+  const path = lancedbPath();
+  if (pageCache && pageCache.path === path && pageCache.expires > Date.now()) return pageCache;
+
+  try {
+    const all = await context.database.document.findMany({
+      select: { id: true, caseId: true, fileName: true, pageCount: true, status: true },
+    });
+    const live = all.filter((d) => hasLiveChunks(d.status));
+
+    const lancedb = await import('@lancedb/lancedb');
+    const table = await (await lancedb.connect(path)).openTable(CHUNKS_TABLE);
+    const rows = await table.query().select(['document_id', 'page_number']).toArray();
+    if (rows.length === 0 && live.length > 0) {
+      return { documents: null, reason: `the vector table has no chunks, but ${live.length} documents are indexed` };
+    }
+    const withChunk = new Map<string, Set<number>>();
+    for (const row of rows) {
+      const id = String(row.document_id);
+      if (!withChunk.has(id)) withChunk.set(id, new Set());
+      withChunk.get(id)!.add(Number(row.page_number));
+    }
+
+    const documents: DocumentPages[] = live.map((d) => {
+      const found = withChunk.get(d.id);
+      const gaps: number[] = [];
+      for (let page = 1; page <= (d.pageCount ?? 0); page++) if (!found?.has(page)) gaps.push(page);
+      return {
+        documentId: d.id, caseId: d.caseId, fileName: d.fileName, pageCount: d.pageCount || null,
+        noTextPages: [], unexplainedPages: gaps,
+      };
+    });
+    const withGaps = documents.filter((d) => d.unexplainedPages.length > 0);
+    if (withGaps.length > 0) {
+      const noText = await pagesKnownWithoutText(
+        context.database as unknown as PartialDetectionPrisma, withGaps.map((d) => d.documentId));
+      for (const d of withGaps) {
+        const known = noText.get(d.documentId);
+        d.noTextPages = d.unexplainedPages.filter((page) => known?.has(page));
+        d.unexplainedPages = d.unexplainedPages.filter((page) => !known?.has(page));
+      }
+    }
+
+    pageCache = { path, documents, expires: Date.now() + CACHE_TTL_MS };
+    return pageCache;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    context.logger?.warn?.('page figures unavailable', { reason });
+    return { documents: null, reason: `the pages could not be read: ${reason}` };
+  }
+}
+
+/** Add up documents. With `only`, count those pages and no others. */
+export function sumPages(documents: DocumentPages[], only?: number[]): PageFigures {
+  const wanted = only && new Set(only);
+  const count = (pages: number[]) => (wanted ? pages.filter((p) => wanted.has(p)).length : pages.length);
+  const sum = { pagesTotal: 0, pagesWithChunk: 0, pagesNoText: 0, pagesUnexplained: 0 };
+  let unknown = 0;
+  for (const d of documents) {
+    if (d.pageCount === null) { unknown++; continue; }
+    const pageCount = d.pageCount;
+    const total = wanted ? [...wanted].filter((p) => p >= 1 && p <= pageCount).length : pageCount;
+    const noText = count(d.noTextPages);
+    const unexplained = count(d.unexplainedPages);
+    sum.pagesTotal += total;
+    sum.pagesNoText += noText;
+    sum.pagesUnexplained += unexplained;
+    sum.pagesWithChunk += total - noText - unexplained;
+  }
+  return { ...sum, ...(unknown > 0 ? { documentsWithoutPageCount: unknown } : {}) };
+}
+
+/** The page figures for some cases, one document, or some of its pages. */
+export async function getPageFigures(
+  context: ToolExecutionContext,
+  scope: { caseIds?: string[]; documentId?: string; pages?: number[] },
+): Promise<PageFiguresResult> {
+  const read = await getDocumentPages(context);
+  if (!read.documents) return { pages: null, pagesUnavailableReason: read.reason };
+  const documents = read.documents.filter((d) =>
+    (!scope.documentId || d.documentId === scope.documentId) &&
+    (!scope.caseIds?.length || scope.caseIds.includes(d.caseId)));
+  if (scope.documentId && documents.length === 0) {
+    return { pages: null, pagesUnavailableReason: 'the document is not indexed' };
+  }
+  return { pages: sumPages(documents, scope.pages) };
 }
 
 function scopeKey(caseIds: string[] | undefined): string {
@@ -111,7 +242,7 @@ export async function getCorpusDenominator(
     for (const g of groups) {
       const n = g._count?._all ?? 0;
       documentsTotal += n;
-      if (String(g.status) === 'INDEXED') documentsIndexed += n;
+      if (hasLiveChunks(String(g.status))) documentsIndexed += n;
     }
 
     const scope: CorpusDenominator['scope'] =
@@ -140,6 +271,7 @@ export async function getCorpusDenominator(
       coverage: documentsTotal ? Math.round((documentsIndexed / documentsTotal) * 1000) / 1000 : null,
       scope,
       ...(corpus ? { corpus } : {}),
+      ...(await getPageFigures(context, { caseIds })),
       asOf: new Date().toISOString(),
     };
 
@@ -191,6 +323,9 @@ async function countChunks(
  *
  * The last shape is deliberately awkward: a denominator that could not be read
  * should read as a gap, not as an unqualified proof.
+ *
+ * The pages with no searchable text come last (docs/tasks/96): "all documents" is
+ * not "all pages".
  */
 export function provenAbsenceClause(den: CorpusDenominator | null): string {
   if (!den || den.documentsTotal === 0) {
@@ -206,12 +341,13 @@ export function provenAbsenceClause(den: CorpusDenominator | null): string {
   const idx = den.documentsIndexed.toLocaleString('en-US');
   const chunks = den.indexedChunks?.toLocaleString('en-US');
   const complete = den.documentsIndexed === den.documentsTotal;
+  const pages = pagesClause(den, noun);
 
   if (complete) {
     // Reads as a corpus-wide proof on its own, with no rule firing.
     return chunks
-      ? `proven absent from all ${chunks} indexed chunks, spanning all ${docs} documents in ${noun}`
-      : `proven absent from the index, which covers all ${docs} documents in ${noun}`;
+      ? `proven absent from all ${chunks} indexed chunks, spanning all ${docs} documents in ${noun}${pages}`
+      : `proven absent from the index, which covers all ${docs} documents in ${noun}${pages}`;
   }
 
   const pct = den.coverage === null ? null : `${(den.coverage * 100).toFixed(1)}% indexed`;
@@ -228,8 +364,25 @@ export function provenAbsenceClause(den: CorpusDenominator | null): string {
       den.corpus.coverage === null ? '' : `, ${(den.corpus.coverage * 100).toFixed(1)}%`;
     tail += `; ${cIdx} of ${cDocs} corpus-wide${cPct}`;
   }
+  tail += pages;
 
   return chunks
     ? `proven absent from the ${chunks} indexed chunks of ${noun}, ${tail}`
     : `proven absent from the indexed chunks of ${noun}, ${tail}`;
+}
+
+function pagesClause(den: CorpusDenominator, noun: string): string {
+  if (den.pages === undefined) return '';
+  if (den.pages === null) return '; the pages without searchable text could not be counted';
+  const { pagesTotal, pagesWithChunk, documentsWithoutPageCount: unknown } = den.pages;
+  if (pagesTotal === 0) return '';
+  // After the corpus-wide figure, "those documents" would name the wrong ones.
+  const which = den.corpus && den.documentsIndexed !== den.documentsTotal
+    ? `the ${den.documentsIndexed.toLocaleString('en-US')} documents of ${noun}`
+    : 'those documents';
+  return (
+    `; ${(pagesTotal - pagesWithChunk).toLocaleString('en-US')} of ${pagesTotal.toLocaleString('en-US')} ` +
+    `pages in ${which} have no searchable text` +
+    (unknown ? `, and ${unknown} ${unknown === 1 ? 'has' : 'have'} no page count` : '')
+  );
 }

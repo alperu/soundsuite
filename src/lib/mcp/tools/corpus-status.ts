@@ -36,6 +36,8 @@ import { BaseMCPTool } from './base-tool';
 import { lancedbPath } from '@/lib/profiles';
 import { readKeywordIndexRows } from '../../vector/keyword-index';
 import { sqlText } from '../../vector/where-clause';
+import { hasLiveChunks } from '../../document-status';
+import { getDocumentPages, sumPages, type DocumentPages, type PageFigures, type PageFiguresResult } from '../corpus-denominator';
 import {
   ToolMetadata,
   ToolExecutionContext,
@@ -51,6 +53,19 @@ export interface CorpusStatusParams {
   caseId?: string;
   /** Count chunks per case (N LanceDB queries). Corpus total is always returned. */
   includeChunks?: boolean;
+  /** List the pages that no search can read. */
+  includePageLists?: boolean;
+}
+
+/** The pages of one document that have no chunk. */
+export interface CorpusStatusPageList {
+  documentId: string;
+  fileName: string;
+  caseId: string;
+  /** Nothing says why. A page repair may help. */
+  unexplainedPages: number[];
+  /** Known to be blank, or an image with no text. */
+  noTextPages: number[];
 }
 
 export interface CorpusStatusCaseRow {
@@ -64,9 +79,11 @@ export interface CorpusStatusCaseRow {
   byStatus: Record<string, number>;
   /** Present only with `includeChunks`. `null` when the vector table is unreadable. */
   chunks?: number | null;
+  /** Pages of the indexed documents. `null` when they could not be read. */
+  pages: PageFigures | null;
 }
 
-export interface CorpusStatusResult {
+export interface CorpusStatusResult extends PageFiguresResult {
   documents: {
     total: number;
     indexed: number;
@@ -94,6 +111,10 @@ export interface CorpusStatusResult {
     notInKeywordIndex?: number;
   };
   cases: CorpusStatusCaseRow[];
+  /** Present only with `includePageLists`. */
+  pageLists?: CorpusStatusPageList[];
+  /** Documents or pages left out of `pageLists` by its limit. */
+  pageListsCut?: true;
   ingest: {
     /** Honest "last ingest run" — a completed JobLog. Null when none has completed. */
     lastJobCompletedAt: string | null;
@@ -107,11 +128,21 @@ export interface CorpusStatusResult {
   corpusStatusVersion: number;
 }
 
-export const CORPUS_STATUS_VERSION = 1;
+/** 2: page figures, and a document under page repair counts as indexed (docs/tasks/96). */
+export const CORPUS_STATUS_VERSION = 2;
+
+/** Limits of `pageLists`. */
+const MAX_LISTED_DOCUMENTS = 100;
+const MAX_LISTED_PAGES = 200;
 
 function ratio(part: number, whole: number): number | null {
   if (!whole) return null;
   return Math.round((part / whole) * 1000) / 1000;
+}
+
+/** Documents with live chunks, from counts by status. */
+function liveCount(byStatus: Record<string, number>): number {
+  return Object.entries(byStatus).reduce((n, [status, count]) => n + (hasLiveChunks(status) ? count : 0), 0);
 }
 
 function iso(v: unknown): string | null {
@@ -130,8 +161,11 @@ export class CorpusStatusTool extends BaseMCPTool<CorpusStatusParams, CorpusStat
         'chunks the keyword index covers, and the last completed ingest run. Call this before relying on any negative finding — ' +
         'a scan proves absence from the INDEX, and this is the denominator that makes ' +
         'such a claim meaningful. Coverage varies sharply per case, so read the per-case ' +
-        'figure for the case you are scoped to, not the corpus average. Read-only, no LLM.',
-      version: '1.0.0',
+        'figure for the case you are scoped to, not the corpus average. An indexed document can still ' +
+        'have pages that no search can read: `pages` counts them. `pagesNoText` are blank pages and ' +
+        'images with no text; `pagesUnexplained` have no known reason. Neither was searched. ' +
+        'A page with some text counts as searchable, even if OCR missed the rest. Read-only, no LLM.',
+      version: '1.1.0',
       category: 'search',
       profiles: ['local', 'routed'],
       inputSchema: {
@@ -149,6 +183,12 @@ export class CorpusStatusTool extends BaseMCPTool<CorpusStatusParams, CorpusStat
               'Also count chunks per case (one vector query per case). The corpus-wide ' +
               'chunk total is returned either way. Default false.',
           },
+          includePageLists: {
+            type: 'boolean',
+            description:
+              'Also list the pages with no searchable text, by document, for `caseId` or for every ' +
+              `case (up to ${MAX_LISTED_DOCUMENTS} documents and ${MAX_LISTED_PAGES} pages of each kind). Default false.`,
+          },
         },
         required: [],
       },
@@ -160,7 +200,7 @@ export class CorpusStatusTool extends BaseMCPTool<CorpusStatusParams, CorpusStat
     context: ToolExecutionContext,
     _config: ToolConfigEntry,
   ): Promise<CorpusStatusResult> {
-    const { caseId, includeChunks = false } = params ?? {};
+    const { caseId, includeChunks = false, includePageLists = false } = params ?? {};
     context.logger.info('Handling corpus_status', { caseId: !!caseId, includeChunks });
 
     const db = context.database;
@@ -178,7 +218,7 @@ export class CorpusStatusTool extends BaseMCPTool<CorpusStatusParams, CorpusStat
       byStatus[String(g.status)] = g._count?._all ?? 0;
     }
     const total = Object.values(byStatus).reduce((a, b) => a + b, 0);
-    const indexed = byStatus.INDEXED ?? 0;
+    const indexed = liveCount(byStatus);
 
     const missingPageCount = await db.document.count({ where: { pageCount: null } });
 
@@ -203,10 +243,15 @@ export class CorpusStatusTool extends BaseMCPTool<CorpusStatusParams, CorpusStat
       orderBy: { createdAt: 'desc' },
     });
 
+    const read = await getDocumentPages(context);
+    const pages: PageFiguresResult = read.documents
+      ? { pages: sumPages(read.documents) }
+      : { pages: null, pagesUnavailableReason: read.reason };
+
     const cases: CorpusStatusCaseRow[] = caseRows.map((c) => {
       const buckets = perCase.get(String(c.id)) ?? {};
       const cTotal = Object.values(buckets).reduce((a, b) => a + b, 0);
-      const cIndexed = buckets.INDEXED ?? 0;
+      const cIndexed = liveCount(buckets);
       return {
         caseId: String(c.id),
         name: String(c.name ?? ''),
@@ -215,6 +260,7 @@ export class CorpusStatusTool extends BaseMCPTool<CorpusStatusParams, CorpusStat
         documentsIndexed: cIndexed,
         coverage: ratio(cIndexed, cTotal),
         byStatus: buckets,
+        pages: read.documents && sumPages(read.documents.filter((d) => d.caseId === String(c.id))),
       };
     });
 
@@ -244,7 +290,11 @@ export class CorpusStatusTool extends BaseMCPTool<CorpusStatusParams, CorpusStat
       documents: { total, indexed, byStatus, missingPageCount },
       corpusCoverage: ratio(indexed, total),
       chunks: chunks.summary,
+      ...pages,
       cases,
+      ...(includePageLists && read.documents
+        ? listPages(read.documents.filter((d) => !caseId || d.caseId === caseId))
+        : {}),
       ingest: {
         lastJobCompletedAt: iso(lastJob?.completedAt),
         ...(lastJob
@@ -259,6 +309,26 @@ export class CorpusStatusTool extends BaseMCPTool<CorpusStatusParams, CorpusStat
       corpusStatusVersion: CORPUS_STATUS_VERSION,
     };
   }
+}
+
+/** The documents with the most unexplained pages come first. */
+function listPages(documents: DocumentPages[]): Pick<CorpusStatusResult, 'pageLists' | 'pageListsCut'> {
+  const gaps = documents
+    .filter((d) => d.unexplainedPages.length + d.noTextPages.length > 0)
+    .sort((a, b) => b.unexplainedPages.length - a.unexplainedPages.length || b.noTextPages.length - a.noTextPages.length);
+  const shown = gaps.slice(0, MAX_LISTED_DOCUMENTS);
+  const cut = gaps.length > shown.length ||
+    shown.some((d) => Math.max(d.unexplainedPages.length, d.noTextPages.length) > MAX_LISTED_PAGES);
+  return {
+    pageLists: shown.map((d) => ({
+      documentId: d.documentId,
+      fileName: d.fileName,
+      caseId: d.caseId,
+      unexplainedPages: d.unexplainedPages.slice(0, MAX_LISTED_PAGES),
+      noTextPages: d.noTextPages.slice(0, MAX_LISTED_PAGES),
+    })),
+    ...(cut ? { pageListsCut: true as const } : {}),
+  };
 }
 
 /**

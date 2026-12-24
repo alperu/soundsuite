@@ -66,6 +66,47 @@ function escapeSqlList(ids: string[]): string {
 }
 
 /**
+ * The pages known to hold no text, for each document: blank by design, or image-only.
+ * PageCache wins when a document has rows there. PageScore stands in after the wipe.
+ */
+export async function pagesKnownWithoutText(
+  prisma: PartialDetectionPrisma,
+  documentIds: string[],
+): Promise<Map<string, Set<number>>> {
+  const [pcEmptyRows, psEmptyRows, pcAnyRows] = await Promise.all([
+    prisma.pageCache.findMany({
+      where: { documentId: { in: documentIds }, source: { in: ['empty', 'image-only'] } },
+      select: { documentId: true, pageNumber: true },
+    }),
+    prisma.pageScore.findMany({
+      where: { documentId: { in: documentIds }, source: { in: ['empty', 'image-only'] } },
+      select: { documentId: true, pageNumber: true },
+    }),
+    prisma.pageCache.findMany({
+      where: { documentId: { in: documentIds } },
+      select: { documentId: true },
+      distinct: ['documentId'],
+    }),
+  ]);
+
+  const docsWithPageCache = new Set(pcAnyRows.map((r) => r.documentId));
+
+  const emptyByDoc = new Map<string, Set<number>>();
+  for (const r of pcEmptyRows) {
+    if (!emptyByDoc.has(r.documentId)) emptyByDoc.set(r.documentId, new Set());
+    emptyByDoc.get(r.documentId)!.add(r.pageNumber);
+  }
+  for (const r of psEmptyRows) {
+    // PageCache wins when present — only fall back to PageScore for
+    // documents whose PageCache rows are gone (wiped after ingest).
+    if (docsWithPageCache.has(r.documentId)) continue;
+    if (!emptyByDoc.has(r.documentId)) emptyByDoc.set(r.documentId, new Set());
+    emptyByDoc.get(r.documentId)!.add(r.pageNumber);
+  }
+  return emptyByDoc;
+}
+
+/**
  * Returns the set of document ids among `docs` whose indexed-page coverage
  * (chunks in LanceDB, plus pages known blank-by-design) falls short of
  * pageCount.
@@ -109,37 +150,7 @@ export async function computeDocumentCoverage(
   const candidates = docs.filter((d) => (indexedPagesByDoc.get(d.id)?.size ?? 0) < d.pageCount);
   if (candidates.length === 0) return { partial, nothingToRepair };
 
-  const candidateIds = candidates.map((d) => d.id);
-  const [pcEmptyRows, psEmptyRows, pcAnyRows] = await Promise.all([
-    opts.prisma.pageCache.findMany({
-      where: { documentId: { in: candidateIds }, source: { in: ['empty', 'image-only'] } },
-      select: { documentId: true, pageNumber: true },
-    }),
-    opts.prisma.pageScore.findMany({
-      where: { documentId: { in: candidateIds }, source: { in: ['empty', 'image-only'] } },
-      select: { documentId: true, pageNumber: true },
-    }),
-    opts.prisma.pageCache.findMany({
-      where: { documentId: { in: candidateIds } },
-      select: { documentId: true },
-      distinct: ['documentId'],
-    }),
-  ]);
-
-  const docsWithPageCache = new Set(pcAnyRows.map((r) => r.documentId));
-
-  const emptyByDoc = new Map<string, Set<number>>();
-  for (const r of pcEmptyRows) {
-    if (!emptyByDoc.has(r.documentId)) emptyByDoc.set(r.documentId, new Set());
-    emptyByDoc.get(r.documentId)!.add(r.pageNumber);
-  }
-  for (const r of psEmptyRows) {
-    // PageCache wins when present — only fall back to PageScore for
-    // documents whose PageCache rows are gone (wiped after ingest).
-    if (docsWithPageCache.has(r.documentId)) continue;
-    if (!emptyByDoc.has(r.documentId)) emptyByDoc.set(r.documentId, new Set());
-    emptyByDoc.get(r.documentId)!.add(r.pageNumber);
-  }
+  const emptyByDoc = await pagesKnownWithoutText(opts.prisma, candidates.map((d) => d.id));
 
   for (const doc of candidates) {
     const indexed = indexedPagesByDoc.get(doc.id) ?? new Set<number>();

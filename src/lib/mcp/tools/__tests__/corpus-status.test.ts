@@ -94,7 +94,7 @@ describe('corpus_status', () => {
     // degraded fleet — that is when you most need it.
     expect(m.category).toBe('search');
     expect(m.inputSchema.required).toEqual([]);
-    expect(Object.keys(m.inputSchema.properties).sort()).toEqual(['caseId', 'includeChunks']);
+    expect(Object.keys(m.inputSchema.properties).sort()).toEqual(['caseId', 'includeChunks', 'includePageLists']);
   });
 
   it('is callable bare and reports totals, coverage and a version', async () => {
