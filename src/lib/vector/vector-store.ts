@@ -969,8 +969,14 @@ export class VectorStore {
   /**
    * Delete chunks for specific pages of a document.
    * Used for selective page reindexing without clearing the entire document.
+   * `keepExhibits` names exhibit rows that stay: all of a page, or one image
+   * by the end of its path.
    */
-  async deleteByPages(documentId: string, pageNumbers: number[]): Promise<void> {
+  async deleteByPages(
+    documentId: string,
+    pageNumbers: number[],
+    keepExhibits: { pages?: number[]; pathEndings?: string[] } = {},
+  ): Promise<void> {
     if (!this.db) {
       throw new Error('VectorStore not initialized. Call initialize() first.');
     }
@@ -981,7 +987,12 @@ export class VectorStore {
 
     try {
       const pageList = pageNumbers.join(', ');
-      await this.table.delete(`document_id = "${documentId}" AND page_number IN (${pageList})`);
+      const kept: string[] = [];
+      if (keepExhibits.pages?.length) kept.push(`page_number IN (${keepExhibits.pages.join(', ')})`);
+      for (const ending of keepExhibits.pathEndings ?? []) kept.push(`ends_with(exhibit_path, '${ending.replace(/'/g, "''")}')`);
+      // IS NOT TRUE: a null in either column must not save a row.
+      const keep = kept.length > 0 ? ` AND ((is_exhibit AND (${kept.join(' OR ')})) IS NOT TRUE)` : '';
+      await this.table.delete(`document_id = "${documentId}" AND page_number IN (${pageList})${keep}`);
     } catch (error) {
       throw new Error(`Failed to delete chunks for pages [${pageNumbers.join(', ')}] of document ${documentId}: ${error instanceof Error ? error.message : String(error)}`);
     }

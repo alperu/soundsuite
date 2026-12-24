@@ -158,7 +158,9 @@ export async function POST(
     const { PDFParser } = await import('@/lib/ingestion/pdf-parser');
     const { OCREngine, CachedOCREngine } = await import('@/lib/ingestion/ocr-engine');
     const { LangChainTextChunker } = await import('@/lib/ingestion/langchain-text-chunker');
-    const { detectExhibitBoundaries, ExhibitExtractor } = await import('@/lib/ingestion/exhibit-extractor');
+    const { ExhibitExtractor } = await import('@/lib/ingestion/exhibit-extractor');
+    const { extractExhibitsForPages } = await import('@/lib/ingestion/repair-exhibits');
+    const { recordStatusFromTags } = await import('@/lib/ingestion/draft-detector');
     const { VectorStore } = await import('@/lib/vector/vector-store');
     const { EmbeddingProvider } = await import('@/lib/ingestion/embedding-provider');
     const { preprocessImage } = await import('@/lib/ingestion/image-preprocessor');
@@ -207,6 +209,8 @@ export async function POST(
       // ~90s per batch on large records just to discard all but N pages.
       const targetPages = await pdfParser.extractTextForPages(doc.filePath, pages);
       logger.info(`Extracted text for ${targetPages.length} target pages`);
+      // OCR below changes targetPages in place.
+      const textLayer = targetPages.map((p) => ({ ...p }));
 
       // --- OCR fallback for low-density pages ---
       const ocrThreshold = config.ocrThreshold || 50;
@@ -410,6 +414,62 @@ export async function POST(
         }
       }
 
+      // --- Exhibit extraction for target pages ---
+      // Before the PageCache update, because it reads the text layer from there.
+      const exhibitExtractor = new ExhibitExtractor('public', pdfParser, ocrEngine);
+      exhibitExtractor.filingType = doc.documentType ?? undefined;
+      const sacContext: import('@/lib/ingestion/text-chunker').SacContext = {
+        caseName: doc.case?.name,
+        filingType: doc.documentType || doc.filing?.filingType || undefined,
+        documentSummary: doc.documentSummary || undefined,
+      };
+      let exhibitCount = 0;
+      const exhibitChunks: import('@/lib/ingestion/text-chunker').Chunk[] = [];
+      // Images that gave no text this time. Their old rows stay. The start of an
+      // image name holds the filing type and the label, which can change, so
+      // match on the end: _page{N}_img{M}.png
+      const unreadImages: string[] = [];
+      try {
+        const exhibits = await extractExhibitsForPages({
+          filePath: doc.filePath,
+          caseId: doc.caseId,
+          documentId: id,
+          // Under forceOcr the text layer is garbage: use the new text.
+          requested: forceOcr ? targetPages : textLayer,
+          loadCachedPages: () => prisma.pageCache.findMany({
+            where: { documentId: id },
+            select: { pageNumber: true, text: true, textDensity: true, source: true },
+          }),
+          pdfParser,
+          extractor: exhibitExtractor,
+          preprocessSettings,
+        });
+        exhibitCount = exhibits.length;
+        for (const exhibit of exhibits) {
+          if (exhibit.extractedText && exhibit.extractedText.trim().length > 0) {
+            const chunks = await textChunker.chunkExhibitText(
+              exhibit.extractedText,
+              {
+                pageNumber: exhibit.pageNumber,
+                imagePath: exhibit.imagePath,
+                ocrText: exhibit.extractedText,
+                documentId: id,
+                caseId: doc.caseId,
+              },
+              sacContext,
+            );
+            exhibitChunks.push(...chunks);
+          } else if (exhibit.ocrOutcome?.outcome !== 'skipped') {
+            unreadImages.push(exhibit.imagePath.slice(exhibit.imagePath.lastIndexOf('_page')));
+          }
+        }
+      } catch (err) {
+        // The old exhibit rows stay, see deleteByPages below.
+        logger.warn('Exhibit extraction failed, keeping the old exhibit rows', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+
       // --- Update PageCache for processed pages ---
       // source='empty' is reserved for ink-verified blanks; an OCR-empty page
       // that failed the ink check (or never got a faithful render) stays a
@@ -466,44 +526,16 @@ export async function POST(
         }
       }
 
-      // --- Exhibit detection + extraction for target pages ---
-      const exhibitBoundaries = detectExhibitBoundaries(targetPages);
-      const exhibitExtractor = new ExhibitExtractor('public', pdfParser, ocrEngine);
-      let exhibitCount = 0;
-      let exhibitChunks: import('@/lib/ingestion/text-chunker').Chunk[] = [];
-
-      if (exhibitBoundaries.length > 0) {
-        logger.info(`Detected ${exhibitBoundaries.length} exhibit boundaries`);
-        const exhibitResult = await exhibitExtractor.extractExhibits(
-          doc.filePath, doc.caseId, id, exhibitBoundaries
-        );
-        exhibitCount = exhibitResult.totalCount;
-
-        for (const exhibit of exhibitResult.exhibits) {
-          if (exhibit.extractedText && exhibit.extractedText.trim().length > 0) {
-            const chunks = await textChunker.chunkExhibitText(
-              exhibit.extractedText,
-              {
-                pageNumber: exhibit.pageNumber,
-                imagePath: exhibit.imagePath,
-                ocrText: exhibit.extractedText,
-                documentId: id,
-                caseId: doc.caseId,
-              }
-            );
-            exhibitChunks.push(...chunks);
-          }
-        }
-      }
-
       // --- Chunk target pages (exclude empty pages) ---
       const nonEmptyPages = targetPages.filter(p => !emptyPages.includes(p.pageNumber));
-      const pageChunks = await textChunker.chunkPages(nonEmptyPages, id, doc.caseId);
+      const pageChunks = await textChunker.chunkPages(nonEmptyPages, id, doc.caseId, sacContext);
       const allChunks = [...pageChunks, ...exhibitChunks];
       logger.info(`Chunking: ${nonEmptyPages.length} non-empty pages → ${pageChunks.length} page chunks, ${exhibitChunks.length} exhibit chunks`);
 
       // --- Enrich chunks with filing metadata (same as ingestion-pipeline.ts:681-694) ---
+      const recordStatus = recordStatusFromTags(doc.tags);
       for (const chunk of allChunks) {
+        chunk.metadata.recordStatus = recordStatus;
         chunk.metadata.filingId = doc.filing?.id;
         chunk.metadata.filingType = doc.filing?.filingType || doc.documentType || undefined;
         chunk.metadata.volumeNumber = (doc.filing as any)?.volumeNumber ?? undefined;
@@ -569,7 +601,11 @@ export async function POST(
 
       await publishProgress(id, 'vector-indexing', `Reindexing ${embeddedChunks.length} vectors...`, 90, pages);
       logger.info(`Clearing old vectors for pages [${pages.join(', ')}]`);
-      await vectorStore.deleteByPages(id, pages);
+      const newExhibitPages = new Set(exhibitChunks.map((c) => c.metadata.pageNumber));
+      await vectorStore.deleteByPages(id, pages, {
+        pages: pages.filter((p) => !newExhibitPages.has(p)),
+        pathEndings: unreadImages,
+      });
 
       if (embeddedChunks.length > 0) {
         await vectorStore.insertChunks(embeddedChunks);
