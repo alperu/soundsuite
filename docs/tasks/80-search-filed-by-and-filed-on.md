@@ -1,6 +1,6 @@
 # Search must find "filed by" and "filed on"
 
-**Status:** Done · **Effort:** M · **Priority:** P2 · **Created:** 2026-12-24
+**Status:** Partly done (item 6 open) · **Effort:** M · **Priority:** P2 · **Created:** 2026-12-24
 **Plan:** [`../PLAN-case-tags-and-persona-picker.md`](../PLAN-case-tags-and-persona-picker.md)
 **Depends on:** [71](./71-filed-by-slot-and-ref-names.md), [72](./72-one-filed-date.md)
 
@@ -48,7 +48,7 @@ column could win over the user's new choice.
 | 3 | Boolean search: add `authoredBy`, and the word `filedBy` for it. | Done. It finds filings, not cases. The filter picker offers it too |
 | 4 | Person graph: read the tags too. | Done |
 | 5 | Point the "filed" words at `Filing.filingDate`, in both lists. | Done. The chips also no longer add the word `motionEvent`, which searched the text for that word. `filedOn` keeps the operator that the user typed |
-| 6 | Test the free-text search. It builds `authoredBy==@id` when it takes a person as the author (`src/lib/search/freetext-interpreter.ts:788-789`), so it needs items 1 and 3. | Done for the person. The text also gives `motionEvent and kind=="filed"`, and that table has 0 local rows, so the whole filter finds nothing. No screen uses this route today. Left as it is |
+| 6 | Test the free-text search. It builds `authoredBy==@id` when it takes a person as the author (`src/lib/search/freetext-interpreter.ts:788-789`), so it needs items 1 and 3. | Open. The person part works. The text also gives `motionEvent and kind=="filed"`, and that table has 0 local rows, so the whole filter finds nothing. Existing tests fix that shape, so it needs a decision |
 
 ## Risks
 
@@ -75,6 +75,8 @@ tag, and `filedOn` finds 34 of 34 dated filings.
 
 ## Not done
 
+- Item 6, see above.
+- `filedBy` under `or` is still a plain text search, as it is for judge and movant.
 - `clerkRef` and `reporterRef` searches still read `MotionEvent` only, which has 0 local rows.
 - `movantRef` on an attachment or a Reporter's Record does not count. Only Motion rows do, as before.
 

@@ -82,6 +82,11 @@ describe('filed by finds filings', () => {
   ])('%s', async (query, clause) => expect(await where(query)).toEqual([clause]))
 })
 
+// A person under "or" is a plain text search, as before. No id may reach the wrong column.
+it.each(['filedBy==@p1 or judge==@p1', 'filedBy==@p1 or filedBy==@p2'])('%s makes no clause', async (query) => {
+  expect(await where(query)).toEqual([])
+})
+
 describe('filed on reads the date of the filing', () => {
   it.each([
     ['filedOn==2020-01-02', "filing_id IN ('m1')"],
