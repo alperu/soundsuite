@@ -96,6 +96,11 @@ interface ChunkLite {
   text: string
 }
 
+interface PlacedChunk extends ChunkLite {
+  pageNumber: number
+  chunkIndex: number
+}
+
 /**
  * Top-level entrypoint. Resolves the document, runs the cascade, dedups
  * candidates, attaches `dedupMatches`, and returns the assembled result.
@@ -181,21 +186,17 @@ export async function extractPersonas(documentId: string): Promise<ExtractResult
 
 /**
  * Fetch the first 3 + last 5 chunks for a document — caption + signature
- * blocks are the high-yield zones. Falls back to all chunks under ~30KB if
- * positional metadata is unavailable.
+ * blocks are the high-yield zones. Pass a store that is open, or it opens one.
  */
 export async function fetchSignatureAndCaptionChunks(
   documentId: string,
-): Promise<ChunkLite[]> {
-  const vectorStore = new VectorStore({
-    dbPath: lancedbPath(),
-    tableName: 'chunks',
-  })
-  await vectorStore.initialize()
-  const results = await vectorStore.search({
-    filter: { documentId },
-    limit: 500,
-  })
+  openStore?: VectorStore,
+): Promise<PlacedChunk[]> {
+  const vectorStore = openStore ?? new VectorStore({ dbPath: lancedbPath(), tableName: 'chunks' })
+  if (!openStore) await vectorStore.initialize()
+  // Not `search`: it gives nothing for a filter with no query. Read every chunk:
+  // the table has no set order, so a limit can leave out the last page.
+  const results = await vectorStore.findByDocument(documentId, 1_000_000)
   if (!results.length) return []
 
   // Sort by (pageNumber, chunkIndex) ascending.
@@ -210,11 +211,16 @@ export async function fetchSignatureAndCaptionChunks(
   const tail = results.slice(Math.max(0, results.length - 5))
   // Dedup by chunkId.
   const seen = new Set<string>()
-  const out: ChunkLite[] = []
+  const out: PlacedChunk[] = []
   for (const r of [...head, ...tail]) {
     if (seen.has(r.chunkId)) continue
     seen.add(r.chunkId)
-    out.push({ chunkId: r.chunkId, text: r.text })
+    out.push({
+      chunkId: r.chunkId,
+      text: r.text,
+      pageNumber: r.metadata.pageNumber ?? 0,
+      chunkIndex: r.metadata.chunkIndex ?? 0,
+    })
   }
   return out
 }

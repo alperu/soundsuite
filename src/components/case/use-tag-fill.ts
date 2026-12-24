@@ -241,7 +241,7 @@ export function useTagFill({ caseId, filings, addLog, updateLog, patchLog }: Use
   const close = () => setOpen(false);
 
   /** Drop proposals, and say in the check list what became of each tag. */
-  const drop = (keys: string[], reason: TagReason & ('saved' | 'dismissed')) => {
+  const drop = (keys: string[], reason: TagReason & ('saved' | 'dismissed'), people?: Map<string, string>) => {
     const dropped = new Set(keys);
     const gone = (suggestions ?? []).filter((s) => dropped.has(rowKey(s)));
     setSuggestions((prev) => prev?.filter((s) => !dropped.has(rowKey(s))) ?? prev);
@@ -250,7 +250,9 @@ export function useTagFill({ caseId, filings, addLog, updateLog, patchLog }: Use
       checks: prev.checks.map((c) => {
         const s = gone.find((g) => g.filingId === c.filingId && g.field === c.tag);
         if (!s) return c;
-        const currentValue = reason === 'saved' ? s.proposedValue ?? s.personSeed?.name : c.currentValue;
+        const currentValue = reason === 'saved'
+          ? people?.get(rowKey(s)) ?? s.proposedValue ?? s.personSeed?.name
+          : c.currentValue;
         return { ...c, currentValue, reason, status: isEmpty(currentValue) ? 'missing' : 'set' };
       }),
     });
@@ -258,7 +260,7 @@ export function useTagFill({ caseId, filings, addLog, updateLog, patchLog }: Use
 
   /** `keys` are `filingId::field`. */
   const deleteSuggestions = (keys: string[]) => drop(keys, 'dismissed');
-  const markSaved = (keys: string[]) => drop(keys, 'saved');
+  const markSaved = (keys: string[], people?: Map<string, string>) => drop(keys, 'saved', people);
 
   return {
     /** null = the panel is closed. */

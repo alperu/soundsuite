@@ -13,7 +13,10 @@ import {
   extractFields,
   pickPrimary,
   pickFallback,
-  resolveOrCreatePerson,
+  matchPerson,
+  createPerson,
+  isPersonName,
+  withSignatureBlock,
   readCurrentValue,
   valuesEqual,
   unchangedSince,
@@ -24,8 +27,12 @@ import {
   detectClerkRefDeterministic,
   type ChunkExcerpt,
   type ExtractedFields,
+  type PersonMarker,
+  type PersonMatch,
   type ResolvedFilingTarget,
 } from '@/lib/tag-fill/extractor';
+import { HAYSTACK_TAG_FIELDS, type HaystackTagField } from '@/lib/tag-fill/fields';
+import { recoverTagObject, refValueToId } from '@/lib/haystack/refs';
 import { findFiledDates, lastPages, type FiledDate, type PageText } from '@/lib/tag-fill/filed-on';
 import {
   checkCaseTags,
@@ -36,32 +43,7 @@ import {
   type TagReason,
 } from '@/lib/tag-fill/tag-checks';
 
-/**
- * Allowed haystack tag fields that an extractor may suggest for.
- * Keep in sync with the Filing schema and the Phase-2 extractor prompt.
- */
-export type HaystackTagField =
-  | 'filedOn'
-  | 'receivedOn'
-  | 'judgeRef'
-  | 'movantRef'
-  | 'respondentRef'
-  | 'reporterRef'
-  | 'fileRef'
-  | 'signedOn'
-  | 'clerkRef';
-
-export const HAYSTACK_TAG_FIELDS: HaystackTagField[] = [
-  'filedOn',
-  'receivedOn',
-  'judgeRef',
-  'movantRef',
-  'respondentRef',
-  'reporterRef',
-  'fileRef',
-  'signedOn',
-  'clerkRef',
-];
+export type { HaystackTagField };
 
 /**
  * Request body for POST /api/cases/[id]/fill-haystack-tags.
@@ -83,15 +65,17 @@ export interface FillTagsRequest {
    * `personSeed` from the dryRun response, so the commit is deterministic and
    * cheap (no embedding, no extraction).
    *
-   * For person-ref fields the client typically sends `proposedValue: null` +
-   * a `personSeed { name, marker }`; the server resolves-or-creates the Person
-   * at apply-time.
+   * For person-ref fields the client sends the ref of the person the user chose,
+   * or `proposedValue: null` + a `personSeed { name, marker }`. With `create`
+   * the server makes a new Person. Without it, the server links the one person
+   * with that name, or makes one when nobody is alike. `authoredBy` always
+   * needs a ref or `create`.
    */
   accept?: Array<{
     filingId: string;
     field: HaystackTagField;
     proposedValue?: unknown;
-    personSeed?: { name: string; marker: 'judge' | 'courtReporter' | 'courtClerk' | null };
+    personSeed?: { name: string; marker: PersonMarker; create?: boolean };
     /** The stored value the user saw, null when empty. The server writes only
      * when it is still the stored value. Required when a value is stored. */
     currentValue?: unknown;
@@ -129,21 +113,20 @@ export interface FillTagSuggestion {
   /** Optional excerpt from the indexed text that supports the proposal. */
   sourceExcerpt?: string;
   confidence: 'high' | 'medium' | 'low';
-  /** When set, accepting the suggestion will resolve-or-create a Person with
-   * this name + intrinsic marker, and the resulting id becomes the ref value.
-   * Keeps dryRun writes-free: no Person rows are upserted until the user
-   * explicitly accepts.
+  /** The name that was found. The dry run makes no Person.
    *
-   * `existingMatch` is a non-mutating preview computed at dryRun time: if a
-   * Person row already matches the seed name (case-insensitive substring +
-   * intrinsic marker boost, same scoring as `resolveOrCreatePerson`), the UI
-   * renders "match: <displayName>" instead of "pending create" so the user
-   * sees the existing record rather than thinking a new one will be made. */
+   * `existingMatch` is the one person with the same name. An accept links it.
+   * `matches` holds up to 3 people with an equal or like name, best first. */
   personSeed?: {
     name: string;
-    marker: 'judge' | 'courtReporter' | 'courtClerk' | null;
-    existingMatch?: { id: string; displayName: string; score: number } | null;
+    marker: PersonMarker;
+    existingMatch?: PersonMatch | null;
+    matches?: PersonMatch[];
+    /** The user asked for a new person. */
+    create?: boolean;
   };
+  /** The user must choose the person first. The server refuses it otherwise. */
+  needsChoice?: boolean;
 }
 
 export interface ScannedFiling {
@@ -160,6 +143,8 @@ export type ApplyReason =
   | 'no-value'
   | 'unknown-field'
   | 'filing-not-found'
+  | 'needs-choice'
+  | 'person-not-found'
   | 'person-not-saved'
   | 'save-failed';
 
@@ -237,9 +222,9 @@ export async function POST(
     // handles rebases on rename. AI proposals for fileRef were noisy and
     // duplicative — exclude from the default field set. Callers can still
     // request it explicitly via `fields:['fileRef']`.
-    const defaultFields = HAYSTACK_TAG_FIELDS.filter((f) => f !== 'fileRef');
+    const defaultFields: HaystackTagField[] = HAYSTACK_TAG_FIELDS.filter((f) => f !== 'fileRef');
     const requestedFields: HaystackTagField[] = Array.isArray(body.fields) && body.fields.length > 0
-      ? body.fields.filter((f) => HAYSTACK_TAG_FIELDS.includes(f as HaystackTagField))
+      ? body.fields.filter((f) => HAYSTACK_TAG_FIELDS.includes(f))
       : defaultFields;
 
     // ─── Pick AI model (only needed for dryRun; apply path uses no LLM) ────
@@ -373,23 +358,36 @@ export async function POST(
         }
 
         let afterValue: unknown = entry.proposedValue;
+        const refusePerson = async (reason: ApplyReason) => {
+          console.warn(`[tag-fill] APPLY filing=${target.filingId} field=${field} → ${reason}`);
+          await writeAttemptLog({
+            target, field, status: 'failed', beforeValue, afterValue: null, errorMessage: reason,
+          }).catch(() => undefined);
+          refuse('failed', reason);
+        };
         if (afterValue == null && entry.personSeed) {
-          console.log(`[tag-fill] APPLY resolving person name="${entry.personSeed.name}" marker=${entry.personSeed.marker ?? 'none'}`);
-          const person = await resolveOrCreatePerson(
-            entry.personSeed.name,
-            entry.personSeed.marker,
-          );
+          const { name, marker, create } = entry.personSeed;
+          let person: { id: string } | null = null;
+          if (!create) {
+            const { existingMatch, matches } = await matchPerson(name, marker);
+            if (asksForChoice(field, existingMatch, matches)) {
+              await refusePerson('needs-choice');
+              continue;
+            }
+            person = existingMatch;
+          }
+          person ??= await createPerson(name, marker);
           if (!person) {
-            console.warn(`[tag-fill] APPLY personSeed resolve failed filing=${target.filingId} field=${field} name="${entry.personSeed.name}"`);
-            await writeAttemptLog({
-              target, field, status: 'failed', beforeValue, afterValue: null,
-              errorMessage: `Could not resolve or create Person "${entry.personSeed.name}"`,
-            }).catch(() => undefined);
-            refuse('failed', 'person-not-saved');
+            await refusePerson('person-not-saved');
             continue;
           }
           afterValue = { _kind: 'ref', val: person.id };
-          console.log(`[tag-fill] APPLY person resolved id=${person.id}`);
+        } else if (field === 'authoredBy') {
+          const chosen = refValueToId(afterValue);
+          if (!chosen || !(await (prisma as any).person.findUnique({ where: { id: chosen }, select: { id: true } }))) {
+            await refusePerson('person-not-found');
+            continue;
+          }
         }
 
         const displayAfter = JSON.stringify(afterValue).slice(0, 80);
@@ -606,45 +604,30 @@ async function filingDateDay(target: ResolvedFilingTarget): Promise<string | nul
   }
 }
 
-/**
- * Read-only dedup: same scoring as `resolveOrCreatePerson` in
- * `src/lib/tag-fill/extractor.ts`, but without the upsert side-effect. Used
- * at dryRun time so the suggestions panel can preview "this will match
- * existing Person <displayName>" rather than "pending Person create".
- */
-async function findExistingPersonMatch(
+/** What a person proposal says about the people it can mean. Writes nothing. */
+async function personProposal(
+  field: HaystackTagField,
   name: string,
-  marker: 'judge' | 'courtReporter' | 'courtClerk' | null,
-): Promise<{ id: string; displayName: string; score: number } | null> {
-  const cleanName = name.trim();
-  if (!cleanName) return null;
-  const firstToken = cleanName.split(/\s+/)[0];
-  if (!firstToken) return null;
-  let candidates: Array<{ id: string; displayName: string; tags: any }> = [];
-  try {
-    candidates = await (prisma as any).person.findMany({
-      where: { displayName: { contains: firstToken } },
-      take: 25,
-    });
-  } catch {
-    return null;
-  }
-  const lowerName = cleanName.toLowerCase();
-  const ranked = candidates
-    .map((p) => {
-      const tags = (p.tags ?? {}) as Record<string, unknown>;
-      const dn = (p.displayName ?? '').toLowerCase();
-      let score = 0;
-      if (dn === lowerName) score += 100;
-      else if (dn.includes(lowerName) || lowerName.includes(dn)) score += 40;
-      if (marker && tags[marker] === true) score += 20;
-      return { p, score };
-    })
-    .filter((r) => r.score >= 40)
-    .sort((a, b) => b.score - a.score);
-  const top = ranked[0];
-  if (!top) return null;
-  return { id: top.p.id, displayName: top.p.displayName, score: top.score };
+  marker: PersonMarker,
+  more?: { barNumber?: string; email?: string },
+): Promise<Pick<FillTagSuggestion, 'proposedValue' | 'personSeed' | 'needsChoice'>> {
+  const { existingMatch, matches } = await matchPerson(name, marker, more);
+  return {
+    proposedValue: null,
+    personSeed: { name, marker, existingMatch, matches },
+    ...(asksForChoice(field, existingMatch, matches) && { needsChoice: true }),
+  };
+}
+
+/** "Filed by" is always the user's choice. So is any name that is only alike. */
+const asksForChoice = (field: string, existingMatch: PersonMatch | null, matches: PersonMatch[]) =>
+  field === 'authoredBy' || (!existingMatch && matches.length > 0);
+
+/** The name that auto-ingest read and stored as text. Its `filedBy` is a side, not a name. */
+function storedAuthor(row: Record<string, unknown> | null): string | null {
+  const etl = recoverTagObject(row?.tags).ssEtl as { author?: unknown } | undefined;
+  const name = typeof etl?.author === 'string' ? etl.author.split(',')[0].trim() : '';
+  return isPersonName(name) ? name : null;
 }
 
 /**
@@ -692,6 +675,22 @@ async function suggestForFiling(args: {
 
   // If no AI-extractable fields requested, return now.
   let aiFields = fields.filter((f) => f !== 'fileRef');
+
+  // ─── "Filed by", from the name that auto-ingest stored ────────────────────
+  const author = storedAuthor(target.row);
+  if (author && aiFields.includes('authoredBy') && readCurrentValue(target.row, 'authoredBy') == null) {
+    propose({
+      filingId: target.filingId,
+      filingTitle: target.filingTitle,
+      field: 'authoredBy',
+      currentValue: null,
+      ...(await personProposal('authoredBy', author, null)),
+      proposedDisplay: author,
+      sourceExcerpt: `Auto-ingest read this name in the document: ${author}`,
+      confidence: 'medium',
+    });
+    aiFields = aiFields.filter((f) => f !== 'authoredBy');
+  }
   if (aiFields.length === 0) return { suggestions: out, outcomes, text: target.primaryDocumentId ? 'read' : 'no-text' };
 
   // ─── Load chunks ──────────────────────────────────────────────────────────
@@ -783,9 +782,9 @@ async function suggestForFiling(args: {
     const detected = detectClerkRefDeterministic(chunks);
     if (detected) {
       const current = readCurrentValue(target.row, 'clerkRef');
-      const existingMatch = await findExistingPersonMatch(detected.name, 'courtClerk');
-      // Bump to high if there's an exact match (score >= 100)
-      const confidence = (existingMatch?.score ?? 0) >= 100 ? 'high' : detected.confidence;
+      const proposal = await personProposal('clerkRef', detected.name, 'courtClerk');
+      const existingMatch = proposal.personSeed?.existingMatch;
+      const confidence = existingMatch ? 'high' : detected.confidence;
       if (valuesEqual(current, existingMatch?.id)) same('clerkRef', current);
       else {
         propose({
@@ -793,9 +792,8 @@ async function suggestForFiling(args: {
           filingTitle: target.filingTitle,
           field: 'clerkRef',
           currentValue: current ?? null,
-          proposedValue: null,
+          ...proposal,
           proposedDisplay: detected.name,
-          personSeed: { name: detected.name, marker: 'courtClerk', existingMatch },
           sourceExcerpt: detected.source,
           confidence,
         });
@@ -812,6 +810,10 @@ async function suggestForFiling(args: {
   if (aiFields.length === 0) return { suggestions: out, outcomes, text };
   if (noText) return stop(noText);
   if (!primary) return stop('not-asked');
+
+  if (aiFields.includes('authoredBy')) {
+    chunks = await withSignatureBlock(vectorStore!, target.primaryDocumentId!, chunks);
+  }
 
   // ─── Build prompt + call LLM ──────────────────────────────────────────────
   const prompt = buildPrompt({
@@ -844,9 +846,10 @@ async function suggestForFiling(args: {
 
     // For ref fields with a deferred personSeed, proposedValue is intentionally
     // null at suggest-time (Person upsert happens at apply-time). Compare the
-    // person it would match; a name with no match is a new person, so it differs.
-    const found = proposal.personSeed ? proposal.personSeed.existingMatch?.id : proposal.proposedValue;
-    if (found != null && valuesEqual(found, proposal.currentValue)) {
+    // people it can mean; a name with no match is a new person, so it differs.
+    const { personSeed } = proposal;
+    const found = personSeed ? [personSeed.existingMatch, ...(personSeed.matches ?? [])].map((m) => m?.id) : [proposal.proposedValue];
+    if (found.some((v) => v != null && valuesEqual(v, proposal.currentValue))) {
       console.log(`[tag-fill] filing=${target.filingId} field=${field} → skipped (current==proposed: ${JSON.stringify(proposal.currentValue)})`);
       outcomes.set(field, { reason: 'model-same-value' });
       continue;
@@ -863,6 +866,7 @@ const MODEL_KEY: Partial<Record<HaystackTagField, keyof ExtractedFields>> = {
   filedOn: 'filedOn',
   receivedOn: 'receivedOn',
   signedOn: 'signedOn',
+  authoredBy: 'author',
   judgeRef: 'judge',
   movantRef: 'movant',
   respondentRef: 'respondent',
@@ -913,19 +917,31 @@ async function mapFieldFromExtraction(args: {
         confidence: 'low',
       };
     }
+    case 'authoredBy': {
+      const { name, barNumber, email, evidenceQuote } = data.author ?? {};
+      if (!isPersonName(name)) return null;
+      return {
+        filingId: target.filingId,
+        filingTitle: target.filingTitle,
+        field,
+        currentValue: current,
+        ...(await personProposal(field, name!, null, { barNumber, email })),
+        proposedDisplay: name!,
+        sourceExcerpt: evidenceQuote ?? pickExcerpt(chunks, name),
+        confidence: 'medium',
+      };
+    }
     case 'judgeRef': {
       const name = data.judge?.name;
       if (!isLikelyValidName(name)) return null;
-      const existingMatch = await findExistingPersonMatch(name!, 'judge');
       // Defer Person upsert to apply-time so dryRun stays write-free.
       return {
         filingId: target.filingId,
         filingTitle: target.filingTitle,
         field,
         currentValue: current,
-        proposedValue: null,
+        ...(await personProposal(field, name!, 'judge')),
         proposedDisplay: name!,
-        personSeed: { name: name!, marker: 'judge', existingMatch },
         sourceExcerpt:
           data.judge?.evidenceQuote ?? pickExcerpt(chunks, name),
         confidence: (data.judge?.confidence as 'high' | 'medium' | 'low') ?? 'medium',
@@ -934,16 +950,14 @@ async function mapFieldFromExtraction(args: {
     case 'movantRef': {
       const name = data.movant?.name;
       if (!isLikelyValidName(name)) return null;
-      const existingMatch = await findExistingPersonMatch(name!, null);
       // Movant role is contextual (not intrinsic) — no intrinsic marker.
       return {
         filingId: target.filingId,
         filingTitle: target.filingTitle,
         field,
         currentValue: current,
-        proposedValue: null,
+        ...(await personProposal(field, name!, null)),
         proposedDisplay: name!,
-        personSeed: { name: name!, marker: null, existingMatch },
         sourceExcerpt: data.movant?.evidenceQuote ?? pickExcerpt(chunks, name),
         confidence: 'medium',
       };
@@ -951,15 +965,13 @@ async function mapFieldFromExtraction(args: {
     case 'respondentRef': {
       const name = data.respondent?.name;
       if (!isLikelyValidName(name)) return null;
-      const existingMatch = await findExistingPersonMatch(name!, null);
       return {
         filingId: target.filingId,
         filingTitle: target.filingTitle,
         field,
         currentValue: current,
-        proposedValue: null,
+        ...(await personProposal(field, name!, null)),
         proposedDisplay: name!,
-        personSeed: { name: name!, marker: null, existingMatch },
         sourceExcerpt: data.respondent?.evidenceQuote ?? pickExcerpt(chunks, name),
         confidence: 'medium',
       };
@@ -970,15 +982,13 @@ async function mapFieldFromExtraction(args: {
       const display = data.reporter?.csrNumber
         ? `${name} (CSR ${data.reporter.csrNumber})`
         : name!;
-      const existingMatch = await findExistingPersonMatch(name!, 'courtReporter');
       return {
         filingId: target.filingId,
         filingTitle: target.filingTitle,
         field,
         currentValue: current,
-        proposedValue: null,
+        ...(await personProposal(field, name!, 'courtReporter')),
         proposedDisplay: display,
-        personSeed: { name: name!, marker: 'courtReporter', existingMatch },
         sourceExcerpt: data.reporter?.evidenceQuote ?? pickExcerpt(chunks, name),
         confidence: 'high',
       };
@@ -1000,15 +1010,13 @@ async function mapFieldFromExtraction(args: {
     case 'clerkRef': {
       const name = data.clerk?.name;
       if (!isLikelyValidName(name)) return null;
-      const existingMatch = await findExistingPersonMatch(name!, 'courtClerk');
       return {
         filingId: target.filingId,
         filingTitle: target.filingTitle,
         field,
         currentValue: current,
-        proposedValue: null,
+        ...(await personProposal(field, name!, 'courtClerk')),
         proposedDisplay: name!,
-        personSeed: { name: name!, marker: 'courtClerk', existingMatch },
         sourceExcerpt: data.clerk?.evidenceQuote ?? pickExcerpt(chunks, name),
         confidence: 'medium',
       };

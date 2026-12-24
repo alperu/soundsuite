@@ -18,22 +18,11 @@ import { AppConfig } from '@/lib/db/config';
 import { classifyFilingEntityKind } from '@/lib/filings/classify-entity-kind';
 import { dayOf } from '@/lib/filings/day';
 import { recoverTagObject } from '@/lib/haystack/refs';
+import { fetchSignatureAndCaptionChunks } from '@/lib/personas/extract';
+import { findDedupMatches } from '@/lib/personas/dedup';
+import { normalizeName } from '@/lib/personas/regex-patterns';
 import { edgePages, type PageText } from './filed-on';
-
-/**
- * Allowed haystack tag fields. Mirrored from the route file so this module
- * stays free of route-side imports (Next.js bundles route files differently).
- */
-export type HaystackTagField =
-  | 'filedOn'
-  | 'receivedOn'
-  | 'judgeRef'
-  | 'movantRef'
-  | 'respondentRef'
-  | 'reporterRef'
-  | 'fileRef'
-  | 'signedOn'
-  | 'clerkRef';
+import type { HaystackTagField } from './fields';
 
 // ─── kind → Prisma model name ────────────────────────────────────────────────
 //
@@ -93,6 +82,7 @@ export interface ResolvedFilingTarget {
 export interface ExtractedFields {
   filedOn?: string | null;
   receivedOn?: string | null;
+  author?: { name: string; barNumber?: string; email?: string; evidenceQuote?: string } | null;
   judge?: { name: string; confidence?: 'high' | 'medium' | 'low'; evidenceQuote?: string } | null;
   movant?: { name: string; evidenceQuote?: string } | null;
   respondent?: { name: string; evidenceQuote?: string } | null;
@@ -242,6 +232,18 @@ export async function loadChunks(
   return picked;
 }
 
+/** Add the caption and the signature block, which the selection above can leave out. */
+export async function withSignatureBlock(
+  vectorStore: VectorStore,
+  documentId: string,
+  chunks: ChunkExcerpt[],
+): Promise<ChunkExcerpt[]> {
+  const key = (c: { pageNumber: number; chunkIndex: number }) => `${c.pageNumber}:${c.chunkIndex}`;
+  const have = new Set(chunks.map(key));
+  const extra = (await fetchSignatureAndCaptionChunks(documentId, vectorStore)).filter((c) => !have.has(key(c)));
+  return [...chunks, ...extra].sort((a, b) => a.pageNumber - b.pageNumber || a.chunkIndex - b.chunkIndex);
+}
+
 // ─── Public: read the first and last pages of a document ────────────────────
 
 /**
@@ -299,6 +301,7 @@ export function buildPrompt(args: {
     `{\n` +
     `  "filedOn":   "YYYY-MM-DD" | null,    // clerk file-stamp date if visible\n` +
     `  "receivedOn":"YYYY-MM-DD" | null,    // separate "received" date if any\n` +
+    `  "author":    { "name": "...", "barNumber": "...", "email": "...", "evidenceQuote": "..." } | null,  // the ONE person who signed or submitted this filing (signature block near the end: "/s/ ...", "Respectfully submitted", "Attorney for ..."). A person, never a side or a firm. If several signed, the first.\n` +
     `  "judge":     { "name": "...", "confidence": "high"|"medium"|"low", "evidenceQuote": "..." } | null,\n` +
     `  "movant":    { "name": "...", "evidenceQuote": "..." } | null,\n` +
     `  "respondent":{ "name": "...", "evidenceQuote": "..." } | null,\n` +
@@ -371,7 +374,7 @@ export async function extractFields(
         provider: sel.provider,
         model: sel.model,
         messages,
-        // The schema below has 6 top-level fields, each up to ~150 tokens of
+        // The schema below has 9 top-level fields, each up to ~150 tokens of
         // payload (name + evidenceQuote). Qwen-class local models can emit
         // 800-1500 tokens of structured JSON. 1024 was clipping responses
         // mid-object → JSON parse failure → zero suggestions returned.
@@ -388,6 +391,15 @@ export async function extractFields(
           properties: {
             filedOn: { type: ['string', 'null'] },
             receivedOn: { type: ['string', 'null'] },
+            author: {
+              type: ['object', 'null'],
+              properties: {
+                name: { type: 'string' },
+                barNumber: { type: 'string' },
+                email: { type: 'string' },
+                evidenceQuote: { type: 'string' },
+              },
+            },
             judge: {
               type: ['object', 'null'],
               properties: {
@@ -472,7 +484,7 @@ function parseJsonLoose(raw: string): ExtractedFields | null {
   return null;
 }
 
-// ─── Public: Person resolution (lookup, else upsert) ─────────────────────────
+// ─── Public: Person lookup and creation ─────────────────────────
 
 const NAME_BLACKLIST = new Set([
   'the court', 'presiding judge', 'judge presiding', 'judge', 'movant',
@@ -498,40 +510,54 @@ export function isLikelyValidName(raw: string | undefined | null): boolean {
 
 export type PersonMarker = 'judge' | 'courtReporter' | 'courtClerk' | null;
 
-export async function resolveOrCreatePerson(
+export interface PersonMatch {
+  id: string;
+  displayName: string;
+  score: number;
+}
+
+/** The name without case, dots or a judge's title. */
+const bareName = (name: string) =>
+  normalizeName(name.replace(/\b(?:the\s+)?hon(?:orable|\b\.?)/gi, ' ')).replace(/\./g, '').replace(/\s+/g, ' ').trim();
+
+/**
+ * The people a name can mean. `existingMatch` has the same name, so a save may
+ * link it. `matches` holds up to 3 that are equal or alike, for the user to see.
+ */
+export async function matchPerson(
   name: string,
   marker: PersonMarker,
-): Promise<{ id: string; displayName: string; created: boolean } | null> {
+  more: { barNumber?: string; email?: string } = {},
+): Promise<{ existingMatch: PersonMatch | null; matches: PersonMatch[] }> {
+  const people: Array<{ id: string; displayName: string; email: string | null; barNumber: string | null; tags: unknown }> =
+    await (prisma as any).person.findMany({
+      select: { id: true, displayName: true, email: true, barNumber: true, tags: true },
+    });
+  const equal = people.filter((p) => bareName(p.displayName) === bareName(name));
+  const marked = marker ? equal.filter((p) => recoverTagObject(p.tags)[marker] === true) : [];
+  // Two people with one name: only the user can say which.
+  const one = marked.length === 1 ? marked[0] : equal.length === 1 ? equal[0] : null;
+  const alike = await findDedupMatches({ displayName: name, ...more }, people);
+  return {
+    existingMatch: one && { id: one.id, displayName: one.displayName, score: 1 },
+    matches: alike.map((m) => ({ id: m.personId, displayName: m.displayName, score: m.score })),
+  };
+}
+
+/** A name of a person, not of a side or a firm. */
+export function isPersonName(raw: string | undefined | null): boolean {
+  return isLikelyValidName(raw) &&
+    !/\b(?:attorneys?|counsel|for|court|clerk|petitioners?|respondents?|movants?|plaintiffs?|defendants?|appell(?:ant|ee)s?|firm|llp|pllc)\b/i.test(raw!);
+}
+
+export async function createPerson(
+  name: string,
+  marker: PersonMarker,
+): Promise<{ id: string; displayName: string } | null> {
   if (!isLikelyValidName(name)) return null;
   const cleanName = name.trim();
 
-  // Case-insensitive substring match — prefer rows that already carry the
-  // expected intrinsic marker.
-  const allCandidates: Array<{ id: string; displayName: string; tags: any }> =
-    await (prisma as any).person.findMany({
-      where: { displayName: { contains: cleanName.split(/\s+/)[0] } },
-      take: 25,
-    });
-
-  const lowerName = cleanName.toLowerCase();
-  const ranked = allCandidates
-    .map((p) => {
-      const tags = (p.tags ?? {}) as Record<string, unknown>;
-      const dn = (p.displayName ?? '').toLowerCase();
-      let score = 0;
-      if (dn === lowerName) score += 100;
-      else if (dn.includes(lowerName) || lowerName.includes(dn)) score += 40;
-      if (marker && tags[marker] === true) score += 20;
-      return { p, score };
-    })
-    .filter((r) => r.score >= 40)
-    .sort((a, b) => b.score - a.score);
-
-  if (ranked.length > 0) {
-    return { id: ranked[0].p.id, displayName: ranked[0].p.displayName, created: false };
-  }
-
-  // No match — upsert. Markers per audit §2.7 / brief §3e:
+  // Markers per audit §2.7 / brief §3e:
   //   judge   → { person: true, judge: true }
   //   reporter→ { person: true, courtReporter: true }
   //   else    → { person: true }   (movant / respondent are contextual)
@@ -544,10 +570,10 @@ export async function resolveOrCreatePerson(
     const created = await (prisma as any).person.create({
       data: { displayName: cleanName, tags },
     });
-    return { id: created.id, displayName: created.displayName, created: true };
+    return { id: created.id, displayName: created.displayName };
   } catch (err) {
     console.warn(
-      `[tag-fill] Person upsert failed name=${JSON.stringify(cleanName)}: ${
+      `[tag-fill] Person create failed name=${JSON.stringify(cleanName)}: ${
         err instanceof Error ? err.message : String(err)
       }`,
     );
@@ -573,6 +599,7 @@ export function readCurrentValue(
 
   // Column-side aliases for the *Ref fields.
   const COLUMN_ALIASES: Partial<Record<HaystackTagField, string[]>> = {
+    authoredBy: ['authoredById'],
     judgeRef: ['judgeId'],
     movantRef: ['movantId'],
     respondentRef: ['respondentId'],
@@ -792,7 +819,7 @@ function findSignedOn(scanText: string): { iso: string; source: string; confiden
  *   - "/s/ Firstname Lastname, Deputy/District/County Clerk"
  *
  * Returns { name, source, confidence } on success, null if no match.
- * Caller should still call findExistingPersonMatch for the preview.
+ * Caller should still call matchPerson for the preview.
  */
 export function detectClerkRefDeterministic(
   chunks: ChunkExcerpt[],

@@ -29,6 +29,7 @@ import type {
   HaystackTagField,
 } from '@/app/api/cases/[id]/fill-haystack-tags/route';
 import type { TagStatus } from '@/lib/tag-fill/tag-checks';
+import { RefPicker } from './ref-picker';
 import { countStatuses, STATUS_LABEL, STATUS_ORDER, TagCheckList } from './tag-check-list';
 import type { TagScan } from './use-tag-fill';
 
@@ -51,8 +52,9 @@ export interface TagFillReviewPanelProps {
   looking?: { done: number; total: number } | null;
   onLookForOpen?(): void;
   onCancelLook?(): void;
-  /** Called with the keys of the saved rows, in place of `onDeleteSuggestions`. */
-  onSavedRows?(keys: string[]): void;
+  /** Called with the keys of the saved rows, in place of `onDeleteSuggestions`.
+   *  `people` holds the name of each person the user chose, by key. */
+  onSavedRows?(keys: string[], people: Map<string, string>): void;
   /** Called when the user closes the panel or clicks "Cancel". */
   onClose(): void;
   /** Called after a successful apply so the parent can refresh state. */
@@ -100,19 +102,18 @@ function formatValue(
   personSeed?: {
     name?: string;
     marker?: string | null;
+    create?: boolean;
     existingMatch?: { id?: string; displayName?: string; score?: number } | null;
   } | null,
+  needsChoice?: boolean,
 ): string {
   // Person-ref suggestions arrive as `personSeed` (a name + optional role
-  // marker) while `proposedValue` stays null until apply runs and creates the
-  // Person row. Show the seed name in place of the bare dash so the user can
-  // see who the AI proposed; the will-create vs. will-merge decision is made
-  // on apply by resolveOrCreatePerson().
+  // marker) while `proposedValue` stays null until the user chooses or the
+  // apply runs. Show the name, and say what the apply will do with it.
   if ((v == null || v === '') && personSeed?.name?.trim()) {
     const marker = personSeed.marker ? ` (${personSeed.marker})` : '';
-    // Preview the dedup outcome: if we already have a matching Person row,
-    // tell the user we're going to MATCH (not create).
-    const match = personSeed.existingMatch;
+    if (needsChoice) return `${personSeed.name.trim()}${marker} · choose a person`;
+    const match = personSeed.create ? null : personSeed.existingMatch;
     if (match?.displayName) {
       return `${personSeed.name.trim()}${marker} → match existing: ${match.displayName}`;
     }
@@ -150,6 +151,8 @@ const NOT_SAVED: Record<ApplyReason, string> = {
   'no-value': 'Not saved: the proposal has no value.',
   'unknown-field': 'Not saved: this tag cannot be filled here.',
   'filing-not-found': 'Not saved: the filing no longer exists.',
+  'needs-choice': 'Not saved: choose the person first.',
+  'person-not-found': 'Not saved: the chosen person no longer exists. Pick another.',
   'person-not-saved': 'Not saved: we could not find or create the person.',
   'save-failed': 'Not saved: the save failed. Try again.',
 };
@@ -160,6 +163,18 @@ const NOT_UNDONE: Record<string, string> = {
 
 /** A value is stored, and the proposal would replace it. */
 const isConflict = (s: FillTagSuggestion) => s.currentValue != null && s.currentValue !== '';
+
+/** Who the user chose for a person proposal. `seedName` is the name it answers. */
+type PersonChoice = { seedName: string } & ({ id: string; name: string } | { create: true });
+
+/** The proposal with the choice of the user in it. */
+function withChoice(s: FillTagSuggestion, choice: PersonChoice | undefined): FillTagSuggestion {
+  // A later scan can propose another name. The old choice does not answer it.
+  if (!choice || !s.personSeed || choice.seedName !== s.personSeed.name) return s;
+  return 'create' in choice
+    ? { ...s, needsChoice: false, proposedValue: null, personSeed: { ...s.personSeed, create: true } }
+    : { ...s, needsChoice: false, proposedValue: { _kind: 'ref', val: choice.id }, proposedDisplay: choice.name };
+}
 
 function rowKey(s: { filingId: string; field: string }): string {
   return `${s.filingId}::${s.field}`;
@@ -214,7 +229,7 @@ function parseRecentFill(row: {
 
 export function TagFillReviewPanel({
   caseId,
-  suggestions: allSuggestions,
+  suggestions: proposals,
   note,
   scanned,
   scan,
@@ -227,6 +242,12 @@ export function TagFillReviewPanel({
   onApplied,
   onDeleteSuggestions,
 }: TagFillReviewPanelProps) {
+  /** rowKey → the person the user chose. */
+  const [choices, setChoices] = useState<Map<string, PersonChoice>>(() => new Map());
+  const allSuggestions = useMemo(
+    () => proposals.map((s) => withChoice(s, choices.get(rowKey(s)))),
+    [proposals, choices],
+  );
   const [statusFilter, setStatusFilter] = useState<TagStatus | ''>('');
   const [tagFilter, setTagFilter] = useState('');
   const filtered = statusFilter !== '' || tagFilter !== '';
@@ -293,7 +314,7 @@ export function TagFillReviewPanel({
   const filingCount = scan ? scan.filings.length : grouped.length;
   const selectedCount = accepted.size;
   // A conflict replaces a stored value, so the user must pick each one.
-  const selectable = useMemo(() => suggestions.filter((s) => !isConflict(s)), [suggestions]);
+  const selectable = useMemo(() => suggestions.filter((s) => !isConflict(s) && !s.needsChoice), [suggestions]);
   const allSelected = selectable.length > 0 && selectable.every((s) => accepted.has(rowKey(s)));
   const someSelected = selectedCount > 0 && !allSelected;
 
@@ -304,6 +325,11 @@ export function TagFillReviewPanel({
       else next.add(key);
       return next;
     });
+  }, []);
+
+  const choosePerson = useCallback((key: string, choice: PersonChoice) => {
+    setChoices((prev) => new Map(prev).set(key, choice));
+    setAccepted((prev) => new Set(prev).add(key));
   }, []);
 
   const acceptAll = useCallback(() => {
@@ -421,7 +447,13 @@ export function TagFillReviewPanel({
       setNotSaved(new Map(failed.map((r) => [rowKey(r), NOT_SAVED[r.reason ?? 'save-failed']])));
       setAccepted(new Set());
       // A saved row must not come back from the stored batch.
-      if (saved.length > 0) (onSavedRows ?? onDeleteSuggestions)?.(saved);
+      if (saved.length > 0 && onSavedRows) {
+        const people = saved.flatMap((k): [string, string][] => {
+          const choice = choices.get(k);
+          return choice && 'id' in choice ? [[k, choice.name]] : [];
+        });
+        onSavedRows(saved, new Map(people));
+      } else if (saved.length > 0) onDeleteSuggestions?.(saved);
       onApplied?.({ accepted: saved.length });
       // With a scan there is more to see than the rows just saved.
       if (failed.length === 0 && !scan) onClose();
@@ -430,7 +462,7 @@ export function TagFillReviewPanel({
     } finally {
       setApplying(false);
     }
-  }, [accepted, applying, suggestions, caseId, scan, onApplied, onClose, onDeleteSuggestions, onSavedRows]);
+  }, [accepted, applying, suggestions, choices, caseId, scan, onApplied, onClose, onDeleteSuggestions, onSavedRows]);
 
   // ── Load recent fills when the user switches to that view ──────────────
   const loadRecent = useCallback(async () => {
@@ -737,6 +769,7 @@ export function TagFillReviewPanel({
                   expanded={expanded}
                   notSaved={notSaved}
                   onToggleRow={toggleRow}
+                  onChoosePerson={choosePerson}
                   onToggleExpanded={toggleExpanded}
                   onDeleteRow={onDeleteSuggestions ? deleteOne : undefined}
                 />
@@ -803,6 +836,7 @@ interface SuggestionGroupProps {
   expanded: Set<string>;
   notSaved: Map<string, string>;
   onToggleRow(key: string): void;
+  onChoosePerson(key: string, choice: PersonChoice): void;
   onToggleExpanded(key: string): void;
   onDeleteRow?(key: string): void;
 }
@@ -816,6 +850,7 @@ function SuggestionGroup({
   expanded,
   notSaved,
   onToggleRow,
+  onChoosePerson,
   onToggleExpanded,
   onDeleteRow,
 }: SuggestionGroupProps) {
@@ -842,6 +877,8 @@ function SuggestionGroup({
                 <input
                   type="checkbox"
                   checked={checked}
+                  disabled={row.needsChoice}
+                  title={row.needsChoice ? 'Choose the person first' : undefined}
                   onChange={() => onToggleRow(key)}
                   className="h-3.5 w-3.5 rounded text-indigo-600"
                   aria-label={`Accept ${row.field} for ${title}`}
@@ -884,8 +921,8 @@ function SuggestionGroup({
                 <svg className="w-3 h-3 text-gray-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 8l4 4m0 0l-4 4m4-4H3" />
                 </svg>
-                <span className="text-gray-900 font-medium truncate" title={String(formatValue(row.proposedValue, row.proposedDisplay, row.personSeed))}>
-                  {formatValue(row.proposedValue, row.proposedDisplay, row.personSeed)}
+                <span className="text-gray-900 font-medium truncate" title={String(formatValue(row.proposedValue, row.proposedDisplay, row.personSeed, row.needsChoice))}>
+                  {formatValue(row.proposedValue, row.proposedDisplay, row.personSeed, row.needsChoice)}
                 </span>
                 {isRef(row.proposedValue) && (
                   <span className="font-mono text-[10px] text-gray-400 truncate" title={row.proposedValue.val}>
@@ -893,6 +930,9 @@ function SuggestionGroup({
                   </span>
                 )}
               </div>
+              {row.personSeed && (
+                <PersonChoices seed={row.personSeed} onChoose={(choice) => onChoosePerson(key, choice)} />
+              )}
               {notSaved.has(key) && (
                 <p role="alert" className="mt-1 text-[11px] text-red-700">{notSaved.get(key)}</p>
               )}
@@ -926,6 +966,44 @@ function SuggestionGroup({
   );
 }
 
+/** Use a match, pick another person, or create a new one. */
+function PersonChoices({ seed, onChoose }: {
+  seed: NonNullable<FillTagSuggestion['personSeed']>;
+  onChoose(choice: PersonChoice): void;
+}) {
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const button = 'px-1.5 py-0.5 rounded border border-gray-200 text-[11px] text-gray-700 hover:bg-gray-50';
+  const choose = (choice: { id: string; name: string } | { create: true }) =>
+    onChoose({ seedName: seed.name, ...choice });
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-1">
+      {(seed.matches ?? []).map((m) => (
+        <button key={m.id} type="button" className={button} onClick={() => choose({ id: m.id, name: m.displayName })}>
+          Use {m.displayName}
+        </button>
+      ))}
+      <button type="button" className={button} onClick={(e) => setAnchor(e.currentTarget.getBoundingClientRect())}>
+        Pick another
+      </button>
+      <button type="button" className={button} onClick={() => choose({ create: true })}>
+        Create new
+      </button>
+      {anchor && (
+        <RefPicker
+          refTarget="person"
+          value={null}
+          onChange={(next, name) => {
+            if (typeof next === 'string') choose({ id: next.replace(/^@/, ''), name: name ?? next });
+            setAnchor(null);
+          }}
+          onClose={() => setAnchor(null)}
+          anchorRect={anchor}
+        />
+      )}
+    </div>
+  );
+}
+
 function ScanSummary({ scan }: { scan: TagScan }) {
   const withErrors = new Set(scan.checks.filter((c) => c.status === 'error').map((c) => c.filingId));
   for (const f of scan.filings) if (f.text === 'error') withErrors.add(f.filingId);
@@ -947,6 +1025,7 @@ function ScanSummary({ scan }: { scan: TagScan }) {
 
 const FIELD_DESCRIPTIONS: Record<string, string> = {
   filedOn: 'Date the filing was stamped received by the court clerk.',
+  authoredBy: 'Filed by: the person who signed or submitted this filing.',
   receivedOn: 'Date the case-management system ingested or received the filing.',
   judgeRef: 'Reference to the judge associated with this filing.',
   movantRef: 'Reference to the party making the motion or request.',
