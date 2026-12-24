@@ -80,6 +80,20 @@ success · References. Nothing here is implemented — these are proposals for r
 > added here; 50 is listed because it was written against this convention. Treat
 > `ls docs/tasks/` as the authoritative index until the table is reconciled.
 
+## Status of tasks 70–102 (2026-12-24)
+
+Each task file holds the details and the proof. "Partly" means that the open part needs the user, a person's eye, a
+live server or a database change.
+
+| State | Tasks |
+|---|---|
+| Done | 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 81, 82, 84, 85, 87, 88, 89, 90, 92, 94, 99, 101 |
+| Partly | 24, 31, 52, 80, 83, 86, 91, 93, 95, 96, 97, 98, 100 |
+| Not started | 102 (for later), and the re-index in 35 and 36 |
+
+**Do not run a page repair on a Reporter's Record yet.** It loses the line numbers of that page (task 52). The fault
+is older than this work.
+
 ## Tasks 70–82 — provenance and build order (2026-12-24)
 
 These tasks come from a user request about tags on the case page. The design is in

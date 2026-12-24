@@ -159,8 +159,8 @@ pull 404s and the role serves zero vectors.
 
 ### MCP server
 
-`src/lib/mcp/mcp-server.ts` serves 53 tools on `MCP_PORT=3001` (semantic search, regex scan,
-quotation checks, exhibit retrieval, graph/timeline/entity/argument analysis, research jobs, presets, fleet
+`src/lib/mcp/mcp-server.ts` serves 23 tools on `MCP_PORT=3001` (semantic search, regex scan,
+exhibit retrieval, graph/timeline/entity/argument analysis, research jobs, presets, fleet
 status). Tools declare `profiles: ['local' | 'routed']`: `local` is fail-closed and never
 writes; `routed` adds reports, presets and routing explanation. Design and policy:
 `docs/tasks/06-mcp-two-profiles.md`. Auth modes `none | apikey | oauth` via `MCP_AUTH_MODE`;
