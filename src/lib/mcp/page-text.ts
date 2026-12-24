@@ -41,6 +41,8 @@ interface Piece {
   body: string;
   blockType?: string;
   orders?: number[];
+  /** The index lost a chunk between this one and the one before it. */
+  afterGap?: boolean;
 }
 
 function toPiece(row: SearchResult): Piece {
@@ -85,7 +87,7 @@ function overlapLength(a: string, b: string): number {
 function continuation(prev: Piece, next: Piece): string {
   const { heading, body } = next;
   const apart = GAP + (heading ? heading + GAP : '') + body;
-  if (!prev.blockType !== !next.blockType) return apart;
+  if (!prev.blockType !== !next.blockType || next.afterGap) return apart;
 
   if (next.blockType) {
     if (!prev.orders || !next.orders) return apart;
@@ -173,12 +175,17 @@ export function buildDocumentText(rows: SearchResult[]): DocumentText {
     marked += body.slice(last);
   };
 
+  const order = (r: SearchResult) => Number(r.metadata.chunkIndex);
   /** Each page of one stream. When its order is not sure, no two chunks join. */
-  const addStream = (stream: SearchResult[]) => {
-    const order = (r: SearchResult) => Number(r.metadata.chunkIndex);
-    const pieces = [...stream]
-      .sort((a, b) => Number(a.metadata.pageNumber) - Number(b.metadata.pageNumber) || order(a) - order(b))
-      .map(toPiece);
+  const addStream = (stream: SearchResult[], others: SearchResult[] = []) => {
+    const sorted = [...stream]
+      .sort((a, b) => Number(a.metadata.pageNumber) - Number(b.metadata.pageNumber) || order(a) - order(b));
+    const numbers = new Set([...stream, ...others].map(order));
+    const pieces = sorted.map((row, i): Piece => {
+      let n = i > 0 ? order(sorted[i - 1]) + 1 : order(row);
+      while (n < order(row) && numbers.has(n)) n++;
+      return { ...toPiece(row), afterGap: n !== order(row) };
+    });
     let last: Piece | undefined;
     if (new Set(stream.map(order)).size < stream.length) {
       for (const p of pieces) {
@@ -198,13 +205,13 @@ export function buildDocumentText(rows: SearchResult[]): DocumentText {
       const skipped = first.orders ? Math.min(...first.orders) - (first.heading ? 1 : 0) : 0;
       const seam = !last || page !== last.page + 1 ? BREAK
         : /^(?:table|page_fallback)$/.test(last.blockType ?? '') || footnotePages.has(last.page) || skipped > 2
-          ? GAP : '\n';
+          || first.afterGap ? GAP : '\n';
       append(page, seam, pageOf(pieces.slice(from, i)));
       last = pieces[i - 1];
     }
   };
 
-  addStream(main);
+  addStream(main, aside);
   for (const row of aside) {
     const piece = toPiece(row);
     append(piece.page, BREAK, piece.body);
@@ -253,6 +260,9 @@ export interface CompiledQuote {
   near: RegExp;
 }
 
+/** `5` is not the number in `1.5`, `.5`, `-5` or `1⁄5` (a fraction sign). */
+const NUMBER_START = String.raw`(?<!\d[.,:/])(?<!⁄)(?<!(?:^|[^\p{L}\p{N}-])[-.])`;
+
 /** The hit must not start or end inside a word (`non-compliant`) or a number (`1,500`). */
 function edges(phrase: string): { before: string; after: string } {
   const wordChar = /[\p{L}\p{N}]/u;
@@ -261,10 +271,10 @@ function edges(phrase: string): { before: string; after: string } {
   const last = phrase[phrase.length - 1];
   return {
     before: wordChar.test(first)
-      ? String.raw`(?<![\p{L}\p{N}]['-]?)${/\d/.test(first) ? String.raw`(?<!\d[.,:/])` : ''}`
+      ? String.raw`(?<![\p{L}\p{N}]['-]?)${/\d/.test(first) ? NUMBER_START : ''}`
       : joiner.test(first) ? String.raw`(?<![\p{L}\p{N}])` : '',
     after: wordChar.test(last)
-      ? String.raw`(?!['-]?[\p{L}\p{N}])${/\d/.test(last) ? String.raw`(?![.,:/]\d)` : ''}`
+      ? String.raw`(?!['-]?[\p{L}\p{N}])${/\d/.test(last) ? String.raw`(?![.,:/⁄]\d)` : ''}`
       : joiner.test(last) ? String.raw`(?![\p{L}\p{N}])` : '',
   };
 }

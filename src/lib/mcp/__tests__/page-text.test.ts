@@ -53,6 +53,13 @@ describe('a quotation over a seam', () => {
     expect(hits(rows, 'recess other')).toEqual([]);
   });
 
+  it.each([[4, 'missing-text@4'], [5, 'missing-text@4-5']])(
+    'does not join two chunks when the number between them is gone (page %i)', (page, expected) => {
+      const rows = [chunk(4, 'the court will'), chunk(4, 'not today'), chunk(page, 'take a recess')];
+      rows.splice(1, 1);
+      expect(hits(rows, 'the court will take a recess')).toEqual([expected]);
+    });
+
   it('removes a long overlap', () => {
     const same = 'and the clerk shall file the order';
     const rows = [chunk(4, `The court signed it, ${same}`), chunk(4, `${same} on Monday.`)];
@@ -200,6 +207,12 @@ describe('nearly the same words', () => {
     ['a part of an amount', 'paid 1,500 dollars', '500 dollars', ['punctuation@1']],
     ['an amount that goes on', 'he paid $5.50 then', 'he paid $5', ['punctuation@1']],
     ['an amount that goes on, with the full stop', 'he paid $5.50 then', 'he paid $5.', ['punctuation@1']],
+    ['a part of a number with no zero in front', 'he paid .5 percent then', '5 percent', ['punctuation@1']],
+    ['a number below zero', 'a change of -5 percent', '5 percent', ['punctuation@1']],
+    ['a part of a fraction', 'he sold 5\u00BD acres', '2 acres', ['punctuation@1']],
+    ['the whole fraction', 'he sold 5\u00BD acres', 'sold 5\u00BD acres', ['exact@1']],
+    ['a number after a long dash', 'he paid—5 percent', '5 percent', ['exact@1']],
+    ['a number after a full stop', 'see No.5 there', '5 there', ['exact@1']],
     ['a name that goes on', "the party's motion", 'the party', ['punctuation@1']],
     ['another full stop', 'the rent and the tax', 'the rent.', ['punctuation@1']],
     ['a space before a comma', 'the order , dated', 'the order, dated', ['punctuation@1']],
