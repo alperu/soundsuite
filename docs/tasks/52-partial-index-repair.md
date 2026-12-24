@@ -1,7 +1,7 @@
 # Partial-index repair: the list, tested one by one
 
 **Status:** 13 defects fixed · 24 of 25 original documents cleared · 2 open · the two faults of 2026-12-24 are
-fixed in code, not deployed
+fixed and deployed · 1 new fault open (cut OCR answers)
 **Dates:** 2026-09-15 (survey and repair) · 2026-09-16 (OCR truth-telling)
 
 Documents are identified by the first 8 characters of their UUID and a page
@@ -297,3 +297,14 @@ embedding did not fail: the pages had no text. Causes:
 - OCR of the picture can return a few words, such as a stamp. The repair kept these and stopped. The full ingest dropped
   them and stopped. Both now draw the full page once, and keep the longer text.
 - The repair did not draw a page that had a short label as text. Now it does.
+
+Result on the server: 20 of the 26 pages have rows. Three are photos and three are blank or almost blank. No other row
+changed.
+
+**Open fault: the app takes a cut OCR answer as a full one.** The same picture of one page gave 38 characters, and 5,912
+an hour later. In a direct test, two pages came back short (1,243 and 2,465 characters) with no `done_reason`. Later full
+readings of these pages ended with `done_reason: stop` and had 3,776 and 5,882 characters. `ollama-ocr-engine.ts` does not read
+`done_reason`. It should ask again when the field is missing. No one has counted the older pages with a cut text.
+
+Two repaired pages of the largest volume have about a quarter fewer different words than a direct reading. The cause is
+not known.
