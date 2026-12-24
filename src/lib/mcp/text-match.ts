@@ -205,3 +205,60 @@ export function preparePattern(
     degraded,
   };
 }
+
+// ── Quotations against joined page text (docs/tasks/90, 91, 99) ─────────────
+
+/** Marks in joined page text. A document never holds these private-use characters. */
+export const LINE_MARK = '\uE000';
+export const GAP = '\uE001';
+export const BREAK = '\uE002';
+
+/**
+ * Folded text for a quotation check. A long dash becomes `--`, not `-`: with one
+ * `-`, `order—the` would look like the one word `order-the`.
+ */
+export function foldQuoteText(raw: string): string {
+  return foldText(raw.replace(/[\uE000-\uE002]/g, ' ').replace(/[—―]|-{2,}/g, '--'));
+}
+
+/**
+ * Letters and digits, for a character class in `tolerantSource`. `\p{L}` stands in it
+ * many times, and then one regex takes 15 ms to build. Folded text needs only this.
+ */
+const WORD = String.raw`A-Za-z0-9\u00C0-\u1FFF\u2C00-\u2DFF\u3040-\uD7FF\uF900-\uFDFF\uFE70-\uFEFC`;
+/** A speaker label at the start of a transcript turn, such as `Q.` or `MR. ROE:`, in small letters. */
+const SPEAKER_LABEL = String.raw`(?:(?:q|a|the (?:court|witness|reporter|clerk|bailiff)|(?:by )?(?:mr|ms|mrs|dr)\.? [${WORD}'-]+)\s*[.:]|[qa](?=\s{2}))`;
+/** Between two letters of a word: nothing, a hidden character, or a hyphen at a line end. */
+const WORD_SPLIT = String.raw`(?:[\u00AD\u200B-\u200D\u2060\uFEFF]|-[ \t]*\r?\n\s*(?:\d{1,3}\s+)?)?`;
+
+/**
+ * A plain phrase as a regex source (flag `u`, and `i` or small letters) that forgives what OCR and a
+ * transcript layout do to spacing: a word split at a line end, a space beside
+ * punctuation, and a line number with a full stop or a speaker label after it.
+ *
+ * With `ignorePunctuation`, the punctuation may differ too, and one number may
+ * stand between two words. Two words always keep a separator: `the court` never
+ * matches `thecourt`. A hit is never proof of the exact words.
+ */
+export function tolerantSource(phrase: string, ignorePunctuation = false): string {
+  const words = (phrase.match(/[\p{L}\p{N}]+/gu) ?? []).map((w) => [...w].join(WORD_SPLIT));
+  const between = phrase.split(/[\p{L}\p{N}]+/u); // one more than `words`
+
+  if (ignorePunctuation) {
+    const s = String.raw`[^${WORD}${BREAK}]`;
+    const number = String.raw`(?:(?<![${WORD}])\d{1,3}${s}+)?`;
+    // After a line end or a number only, so that a word `a` is not skipped.
+    const label = String.raw`(?:(?<=\n[ \t]*|\d\.?\s+)${SPEAKER_LABEL}\s*)?`;
+    return words.reduce((source, word, i) =>
+      `${source}${s}${/\s/.test(between[i]) ? '+' : '*'}${number}${label}${word}`);
+  }
+
+  const gap = String.raw`\s+(?:\d{1,3}\.?\s+(?:${SPEAKER_LABEL}\s*)?)?`;
+  return between.map((text, i) => {
+    const marks = text.match(/\S/gu)?.map(escapeLiteral) ?? [];
+    // The two ends of the phrase need no space around their punctuation.
+    const left = i === 0 ? '' : marks.length > 0 ? `(?:${gap}|\\s*)` : text && gap;
+    const right = i === between.length - 1 || marks.length === 0 ? '' : `(?:${gap}|\\s*)`;
+    return left + marks.join('\\s*') + right + (words[i] ?? '');
+  }).join('');
+}

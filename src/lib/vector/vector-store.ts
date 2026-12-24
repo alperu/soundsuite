@@ -95,6 +95,9 @@ export interface SearchResult {
     tableMarkdown?: string;
     /** 'draft' = unfiled working copy (never cite as record); absent = unknown */
     recordStatus?: 'filed' | 'draft' | 'unknown';
+    /** Numbers of the page blocks in this chunk. A step over a number shows
+     *  that the index left a block out (docs/tasks/90). */
+    blockOrders?: number[];
   };
   /** Similarity score (lower is better for L2 distance, higher for RRF) */
   score: number;
@@ -149,8 +152,19 @@ const TEXT_SCAN_COLUMNS = [
   'id', 'text', 'document_id', 'case_id', 'page_number', 'chunk_index',
   'is_exhibit', 'exhibit_path', 'filing_id', 'filing_type', 'volume_number',
   'case_number', 'document_type', 'start_line', 'end_line', 'annotations',
-  'block_type', 'heading_path', 'speakers', 'table_markdown', 'record_status',
+  'block_type', 'heading_path', 'speakers', 'table_markdown', 'record_status', 'block_orders',
 ];
+
+/** The JSON number list of `block_orders`, or `undefined` when there is none. */
+function parseBlockOrders(value: unknown): number[] | undefined {
+  if (typeof value !== 'string' || value === '') return undefined;
+  try {
+    const orders = JSON.parse(value);
+    return Array.isArray(orders) && orders.length > 0 ? orders.map(Number) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Operator-actionable error, so it must reach the caller intact:
@@ -603,6 +617,25 @@ export class VectorStore {
       const rows = await this.table
         .query().select(['page_number']).where(this.buildWhereClause(filter)).toArray();
       return rows.map((row: any) => row.page_number);
+    } catch (error) {
+      throw asFilterError(error, filter);
+    }
+  }
+
+  /** The page of each chunk, for each document that the filter allows. Reads no text. */
+  async documentPages(filter?: Record<string, any>): Promise<Map<string, number[]>> {
+    const pages = new Map<string, number[]>();
+    if (!this.table) return pages;
+    await this.refresh();
+    try {
+      const query = this.table.query().select(['document_id', 'page_number']);
+      const where = filter ? this.buildWhereClause(filter) : '';
+      for (const row of await (where ? query.where(where) : query).toArray()) {
+        const known = pages.get(row.document_id);
+        if (known) known.push(Number(row.page_number));
+        else pages.set(row.document_id, [Number(row.page_number)]);
+      }
+      return pages;
     } catch (error) {
       throw asFilterError(error, filter);
     }
@@ -1185,6 +1218,7 @@ export class VectorStore {
         speakers: row.speakers && row.speakers !== '' ? row.speakers : undefined,
         tableMarkdown: row.table_markdown && row.table_markdown !== '' ? row.table_markdown : undefined,
         recordStatus: row.record_status === 'draft' || row.record_status === 'filed' ? row.record_status : undefined,
+        ...(parseBlockOrders(row.block_orders) ? { blockOrders: parseBlockOrders(row.block_orders) } : {}),
       },
       score: row._distance !== undefined ? row._distance : 0,
     };

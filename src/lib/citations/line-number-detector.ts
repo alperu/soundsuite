@@ -99,6 +99,43 @@ export function detectTranscriptLines(text: string, pageNumber: number): LineRan
   return starts?.length === 1 ? {} : range;
 }
 
+/** A printed transcript line number, and where its digits are in the text. */
+export interface PrintedLine {
+  line: number;
+  start: number;
+  end: number;
+}
+
+/** The fewest line numbers in a row that show a numbered page. */
+const MIN_LINE_RUN = 5;
+
+/**
+ * The numbers on a page that are surely printed line numbers: 1 to 25, at the
+ * start of a line, and part of a run such as 8, 9, 10, 11, 12. Any other number
+ * may be a word of the page, such as `12 dollars` at the start of a line. When a
+ * number is there twice in a row, one of the two is text, so neither counts.
+ */
+export function printedLineNumbers(text: string): PrintedLine[] {
+  const printed: PrintedLine[] = [];
+  let run: PrintedLine[] = [];
+  const closeRun = () => {
+    if (new Set(run.map((n) => n.line)).size >= MIN_LINE_RUN) {
+      printed.push(...run.filter((n, i) => run[i - 1]?.line !== n.line && run[i + 1]?.line !== n.line));
+    }
+    run = [];
+  };
+  for (const m of text.matchAll(/^[ \t]*(\d{1,2})(?=\s|$)/gm)) {
+    const line = Number(m[1]);
+    if (line < 1 || line > 25) continue;
+    const last = run[run.length - 1]?.line;
+    if (last !== undefined && line !== last && line !== last + 1) closeRun();
+    const end = m.index! + m[0].length;
+    run.push({ line, start: end - m[1].length, end });
+  }
+  closeRun();
+  return printed;
+}
+
 /**
  * Extract line numbers matching a regex pattern from text.
  */
