@@ -181,8 +181,13 @@ cap; results paginate via `nextCursor`.
   mode: "phrase" | "keyword",   // default "phrase" — rows are VERIFIED against the pattern
   linePermissive: true,          // default true  — a phrase may match across a printed line number
   fold: true,                    // default true  — quotes, dashes and diacritics folded before comparing
-  limit, caseId, caseIds, cursor, documentId, pages, whereClauses }
+  limit, caseId, caseIds, cursor, documentId, pages, whereClauses,
+  fields, snippetChars }         // ask for less of each row
 ```
+
+**Ask for less.** 99 full rows are about 125 KB. With `fields: ["document","page","match"]` they are about
+10 KB. `snippetChars: 300` cuts `text` around the match and marks the row `textCut: true`. `matchIn`,
+`warnings` and `nextCursor` always come. Without `text` you rely on `match`, so read the page before you quote.
 
 **Many phrases, one answer for each.** Do not join phrases with `|`: a row names one hit only, and a
 common phrase fills the page. Send `patterns` instead of `pattern` (1 to 50 phrases, plain text, not regex):

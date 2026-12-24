@@ -1,6 +1,6 @@
 # Result-size economy — a `fields` projection and a count-only summary
 
-**Status:** Proposed — **diagnosed, not verified** · **Effort:** S · **Priority:** P1 · **Created:** 2026-09-08
+**Status:** Partly done 2026-12-24, not deployed. Items 4 and 5 are open · **Effort:** S · **Priority:** P1 · **Created:** 2026-09-08
 **Report:** [`../MCP-Improvements/REPORT-v12-mcp-surface-for-fast-correct-answers.md`](../MCP-Improvements/REPORT-v12-mcp-surface-for-fast-correct-answers.md) §3c
 
 > **Provenance.** Code citations read from source. v12's stated *reason* for this item is **wrong** —
@@ -81,12 +81,12 @@ server already knows the total on the full-scan path; the caller currently recon
 
 | # | Item | Status |
 |---|---|---|
-| 1 | **Correct the documentation first.** `SKILL.md:522` and `public/mcp-client/README.md:57` present the cap as a server property. A caller who believes the server truncates will design around a constraint that does not exist. This is a five-minute fix and it is the honest part of the task. | ☐ |
-| 2 | Add `fields?: string[]` to `scan_for_pattern`'s input schema (`scan-for-pattern.ts:663-724`, a JSON-schema literal) and project at the row-assembly sites (`:1216`, `:1323`). Keep `rejectsUnknownParams` semantics intact. | ☐ |
-| 3 | Ensure a projected response still carries `completeness` in full ([task 24](./24-completeness-object.md)). **Projection must never trim the honesty fields** — a smaller response that has dropped its denominator is exactly the wrong trade. | ☐ |
-| 4 | Add `totalMatches` on the exhaustive path, where the count is already known. Do **not** synthesise it on the `fts+regex` path, where it is not. | ☐ |
-| 5 | Consider the same `fields` on `query_case_knowledge` (schema at `:104-167`), whose rows carry the largest text payloads. | ☐ |
-| 6 | Measure the actual byte reduction on a real scan and record it. An unmeasured optimisation is the failure mode this series keeps naming. | ☐ |
+| 1 | **Correct the documentation first.** `SKILL.md:522` and `public/mcp-client/README.md:57` present the cap as a server property. A caller who believes the server truncates will design around a constraint that does not exist. This is a five-minute fix and it is the honest part of the task. | ☑ Dropped. Both documents already name the client |
+| 2 | Add `fields?: string[]` to `scan_for_pattern`'s input schema (`scan-for-pattern.ts:663-724`, a JSON-schema literal) and project at the row-assembly sites (`:1216`, `:1323`). Keep `rejectsUnknownParams` semantics intact. | ☑ `fields` and `snippetChars` on `scan_for_pattern` |
+| 3 | Ensure a projected response still carries `completeness` in full ([task 24](./24-completeness-object.md)). **Projection must never trim the honesty fields** — a smaller response that has dropped its denominator is exactly the wrong trade. | ☑ `warnings`, `nextCursor`, `scanned` and `matchIn` always stay (test) |
+| 4 | Add `totalMatches` on the exhaustive path, where the count is already known. Do **not** synthesise it on the `fts+regex` path, where it is not. | ☐ Open. See "Result" |
+| 5 | Consider the same `fields` on `query_case_knowledge` (schema at `:104-167`), whose rows carry the largest text payloads. | ☐ Open. Not part of the 2026-12-24 addition |
+| 6 | Measure the actual byte reduction on a real scan and record it. An unmeasured optimisation is the failure mode this series keeps naming. | ☑ Measured. See "Result" |
 
 ## Risks
 
@@ -138,3 +138,27 @@ From the citation-check field report (v18). Priority goes from P2 to P1.
 
 **Acceptance to add:** 99 synthetic rows with `fields: ['document','page','match']` hold no full text, and still
 carry every field in the "never cut" list. Today it fails: there is no such parameter.
+
+## Result 2026-12-24
+
+`scan_for_pattern` 1.12.0 has `fields` (an unknown name gives `INVALID_PARAMS`) and `snippetChars` (50 to 4,000).
+A cut row has `textCut: true`. The tool cuts the text from the page around the match, never from the added line. It
+builds the citation from the full row, before the cut. Without the new inputs the answer is the same as before.
+
+Measured on a local copy of 40,837 chunks, one common word, KB of JSON:
+
+| Rows | Full | `snippetChars: 300` | `document, page, match, citationShort, chunkId` | `document, page, match` |
+|---|---|---|---|---|
+| 40 | 50.7 | 29.7 | 6.9 | 4.4 |
+| 60 | 72.4 | 46.9 | 10.6 | 6.8 |
+| 99 | 125.2 | 73.6 | 16.6 | 10.5 |
+
+`snippetChars` alone saves less, because the other fields are about half of a row. Use `fields` too.
+
+**Corrections to this file**
+
+- "The server already knows the total on the full-scan path" is **false**. The full scan stops one row past
+  `limit`, so it does not know the total. A true `totalMatches` needs a read of the whole scope (2 to 3 seconds
+  here). Item 4 stays open. For plain text, `patterns` ([task 92](./92-status-for-each-phrase.md)) gives a `count`.
+- There is no `completeness` field in this tool's answer. The words are in `warnings`, and they stay in full.
+- A scan row has no draft mark today, so there was none to keep. This task did not add one.

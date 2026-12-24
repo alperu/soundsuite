@@ -25,6 +25,10 @@ export interface ScanForPatternParams {
   patterns?: string[];
   /** Rows to return for each phrase. It does not bound what is read. */
   perPatternLimit?: number;
+  /** Row fields to return. Default: all (docs/tasks/31). */
+  fields?: string[];
+  /** Cut each row's `text` to about this many characters around the match. */
+  snippetChars?: number;
   caseId?: string;
   /** Subset scope — mutually exclusive with `caseId`. Becomes `case_id IN (…)`. */
   caseIds?: string[];
@@ -101,6 +105,8 @@ export interface ScanForPatternResult {
     matchIn?: 'page' | 'context';
     /** With `patterns`: every phrase that this row holds. */
     matches?: PhraseMatch[];
+    /** `text` is only a part of the chunk, because of `snippetChars`. */
+    textCut?: true;
     citation?: string;
     citationShort?: string;
     filingType?: string;
@@ -707,6 +713,14 @@ function preparePattern(
   };
 }
 
+/** What a search adds to a row. `text` replaces the chunk text when it is cut. */
+interface RowMatch {
+  match: string;
+  matchIn?: 'page' | 'context';
+  text?: string;
+  textCut?: true;
+}
+
 /**
  * The first hit of `patterns`, cut from the RAW text. Folding can change the
  * length, so the match is found in the folded text and mapped back: a caller
@@ -715,23 +729,37 @@ function preparePattern(
  * The page text comes first: a hit in the added line is not on the page, and it
  * must not hide the real one (docs/tasks/85). The whole text comes last, for a
  * match that runs over the end of the added line.
+ *
+ * With `snippetChars`, `text` is the part of the page around the hit.
  */
 function locateMatch(
   text: string,
   patterns: RegExp[],
   fold: boolean,
-): { match: string; matchIn?: 'page' | 'context' } {
+  snippetChars?: number,
+): RowMatch {
   const { context: addedLine, page } = splitContextLine(text);
+  // Always from the page: the added line is not something to quote.
+  const cut = (start: number, end: number): Pick<RowMatch, 'text' | 'textCut'> => {
+    const part = snippetChars ? snippetAround(page, start, end, snippetChars) : text;
+    return part === text ? {} : { text: part, textCut: true };
+  };
   for (const [raw, matchIn] of [[page, 'page'], [addedLine, 'context'], [text, 'context']] as const) {
     const { text: haystack, map } = fold ? foldWithMap(raw) : { text: raw, map: null };
     for (const re of patterns) {
       const m = re.exec(haystack);
       if (!m) continue;
-      const end = m.index + m[0].length;
-      return { match: raw.slice(map ? map[m.index] : m.index, map ? map[end] : end), matchIn };
+      const at = (i: number) => (map ? map[i] : i);
+      const start = at(m.index);
+      const end = at(m.index + m[0].length);
+      return {
+        match: raw.slice(start, end),
+        matchIn,
+        ...(matchIn === 'page' ? cut(start, end) : cut(0, 0)),
+      };
     }
   }
-  return { match: '' };
+  return { match: '', ...cut(0, 0) };
 }
 
 const CROSSED_LINE_WARNING =
@@ -828,6 +856,37 @@ const MAX_PAGES = 100;
 const MAX_PHRASES = 50;
 const DEFAULT_PER_PHRASE = 5;
 const MAX_PER_PHRASE = 50;
+const MIN_SNIPPET = 50;
+const MAX_SNIPPET = 4000;
+
+/** Row fields that `fields` can name. */
+const ROW_FIELDS = [
+  'text', 'chunkId', 'document', 'page', 'match', 'matchIn', 'matches', 'citation', 'citationShort',
+  'filingType', 'volumeNumber', 'caseNumber', 'caseId', 'motionId', 'filingSlug', 'documentId',
+  'blockType', 'headingPath', 'speakers', 'tableMarkdown',
+];
+
+/**
+ * Keep the fields that the caller asked for. `matchIn` always stays: without it
+ * a row that matches only in the added line looks like a quotation.
+ */
+function projectRows(rows: ScanForPatternResult['results'], fields?: string[]): ScanForPatternResult['results'] {
+  if (!fields) return rows;
+  const keep = new Set([...fields, 'matchIn', ...(fields.includes('text') ? ['textCut'] : [])]);
+  return rows.map((row) =>
+    Object.fromEntries(Object.entries(row).filter(([key]) => keep.has(key))) as (typeof rows)[number]);
+}
+
+/** The part of `page` around one match, cut between words. Never cuts the match. */
+function snippetAround(page: string, start: number, end: number, size: number): string {
+  if (page.length <= size) return page;
+  const room = Math.max(0, size - (end - start));
+  let from = Math.max(0, Math.min(start - Math.floor(room / 2), page.length - size));
+  let to = Math.min(page.length, Math.max(end, from + size));
+  while (from > 0 && from < start && !/\s/.test(page[from - 1])) from++;
+  while (to < page.length && to > end && !/\s/.test(page[to])) to--;
+  return page.slice(from, to).trim();
+}
 
 function invalidParams(message: string): Error {
   const err: any = new Error(message);
@@ -888,7 +947,7 @@ export class ScanForPatternTool extends BaseMCPTool<
         'the other branches of a `|` too. To check several phrases, send `patterns`: plain text, ' +
         'one answer for each in `phrases[]` (found, absent-over-index or not-reached), and every ' +
         'phrase that a row holds in `matches`.',
-      version: '1.11.0',
+      version: '1.12.0',
       category: 'search',
       inputSchema: {
         type: 'object',
@@ -987,6 +1046,23 @@ export class ScanForPatternTool extends BaseMCPTool<
               'the corpus spelling. Returned text is always raw. Set false to hunt an ' +
               'exact glyph.',
           },
+          fields: {
+            type: 'array',
+            items: { type: 'string', enum: ROW_FIELDS },
+            minItems: 1,
+            description:
+              'Row fields to return, for example ["document","page","match","citationShort"]. Default: ' +
+              'all. `matchIn` always comes too, and `warnings` and `nextCursor` are never cut. Leave ' +
+              'out `text` to get many rows in one call; you then rely on `match` alone.',
+          },
+          snippetChars: {
+            type: 'integer',
+            description:
+              `Cut \`text\` to about this many characters around the match (${MIN_SNIPPET} to ${MAX_SNIPPET}), taken from the ` +
+              'page and not from the added line. A cut row has `textCut: true`. Default: the full text. ' +
+              'A longer match stays whole. With `patterns`, it shows the first phrase of `matches` that is ' +
+              'on the page.',
+          },
         },
         // `pattern` or `patterns`: see validateParams.
         required: [],
@@ -1009,6 +1085,22 @@ export class ScanForPatternTool extends BaseMCPTool<
       if (pages.length === 0 || pages.length > MAX_PAGES ||
           pages.some((p) => !Number.isInteger(p) || p < 1)) {
         throw invalidParams(`pages must be 1 to ${MAX_PAGES} whole numbers, each 1 or more`);
+      }
+    }
+    const { fields, snippetChars } = params;
+    if (fields) {
+      if (fields.length === 0) throw invalidParams('fields must name at least one row field');
+      const unknown = fields.find((f) => !ROW_FIELDS.includes(f));
+      if (unknown !== undefined) {
+        throw invalidParams(`unknown row field "${unknown}" in fields. Known: ${ROW_FIELDS.join(', ')}`);
+      }
+    }
+    if (snippetChars != null) {
+      if (!Number.isInteger(snippetChars) || snippetChars < MIN_SNIPPET || snippetChars > MAX_SNIPPET) {
+        throw invalidParams(`snippetChars must be a whole number from ${MIN_SNIPPET} to ${MAX_SNIPPET}`);
+      }
+      if (fields && !fields.includes('text')) {
+        throw invalidParams('snippetChars cuts text, but fields leaves text out: add "text" to fields');
       }
     }
     if (params.patterns) {
@@ -1344,14 +1436,16 @@ export class ScanForPatternTool extends BaseMCPTool<
     const crossed = new Set<string>();
     const results = await this.enrichRows([...rows.values()], context, scopeIds, (text) => {
       const matches: PhraseMatch[] = [];
+      let first: RowMatch = { match: '' };
       for (const p of phrases) {
-        const { match, matchIn } = locateMatch(text, [p.regex!], fold);
+        const hit = locateMatch(text, [p.regex!], fold, params.snippetChars);
+        const { match, matchIn } = hit;
         if (!matchIn) continue;
+        if (matchIn === 'page' && !first.matchIn) first = hit;
         matches.push({ phrase: p.phrase, match, matchIn });
         if (p.lineTolerant && !p.strictRegex!.test(fold ? foldText(match) : match)) crossed.add(p.phrase);
       }
-      const first = matches.find((m) => m.matchIn === 'page')!;
-      return { match: first.match, matchIn: first.matchIn, matches };
+      return { ...first, matches };
     });
     if (crossed.size > 0) warnings.push(CROSSED_LINE_WARNING);
     if (phrases.some((p) => p.contextOnly > 0)) {
@@ -1364,7 +1458,7 @@ export class ScanForPatternTool extends BaseMCPTool<
     context.logger.info('Phrase scan completed', { phrases: phrases.length, scanned, truncated });
 
     return {
-      results,
+      results: projectRows(results, params.fields),
       phrases: phrases.map((p) => ({
         phrase: p.phrase,
         status: p.count > 0 ? 'found' : proven ? 'absent-over-index' : 'not-reached',
@@ -1382,7 +1476,7 @@ export class ScanForPatternTool extends BaseMCPTool<
   }
 
   /** Add the document name, the match, the citation and the motion to each row. */
-  private async enrichRows<TMatch extends { match: string; matchIn?: 'page' | 'context' }>(
+  private async enrichRows<TMatch extends RowMatch>(
     rows: SearchResultRow[],
     context: ToolExecutionContext,
     scopeIds: string[],
@@ -1928,14 +2022,14 @@ export class ScanForPatternTool extends BaseMCPTool<
     }
 
     const enrichedResults = await this.enrichRows(limitedResults, context, scopeIds, (text) => {
-      const hit = locateMatch(text, matchRegex ? [matchRegex] : [], foldEnabled);
+      const hit = locateMatch(text, matchRegex ? [matchRegex] : [], foldEnabled, params.snippetChars);
       if (hit.match || keywords.length === 0) return hit;
       // Snippet for a row the regex did not match (`mode: 'keyword'`): the first
       // keyword, in the same folded text, so it agrees with recall about spelling.
       const byKeyword = locateMatch(text, keywords.map((kw) => {
         const folded = foldEnabled ? foldText(kw) : kw;
         return new RegExp(`\\b${escapeLiteral(folded)}\\b`, 'i');
-      }), foldEnabled);
+      }), foldEnabled, params.snippetChars);
       return byKeyword.match ? byKeyword : hit;
     });
 
@@ -1959,7 +2053,7 @@ export class ScanForPatternTool extends BaseMCPTool<
     });
 
     return {
-      results: enrichedResults,
+      results: projectRows(enrichedResults, params.fields),
       strategy,
       ...(candidatePool !== undefined ? { candidatePool } : {}),
       ...(scanned !== undefined ? { scanned } : {}),
