@@ -73,6 +73,14 @@ describe('pages that would otherwise emit nothing', () => {
     expect(chunks[0].text).toContain('TABLE OF CONTENTS');
   });
 
+  it('keeps every heading of a long heading-only page (task 93)', () => {
+    const headings = Array.from({ length: 60 }, (_, i) => `Contents entry number ${i} of the brief`);
+    const chunks = chunkPage(headings.map((text, order) => ({ type: 'heading', text, order })));
+    const all = chunks.map(c => c.text).join('\n');
+    for (const h of headings) expect(all).toContain(h);
+    expect(chunks.every(c => c.metadata.blockType === 'page_fallback')).toBe(true);
+  });
+
   it('emits NOTHING for a genuinely empty page — a blank page is not a defect', () => {
     expect(chunkPage([])).toHaveLength(0);
     expect(chunkPage([{ type: 'page_number', text: '   ', order: 0 }])).toHaveLength(0);

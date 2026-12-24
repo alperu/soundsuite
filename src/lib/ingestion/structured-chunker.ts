@@ -18,6 +18,8 @@
  *    with the header row repeated per fragment
  *  - dedup is structural: heading blocks set context and are not re-emitted
  *    as body, so a chunk never contains its own heading twice
+ *  - a heading that no chunk used is kept (task 93): it goes in front of the
+ *    next chunk, or into its own 'heading' chunk at the end of the page
  */
 
 import type { Chunk, ChunkMetadata, Exhibit, ITextChunker, PageText, SacContext } from './text-chunker';
@@ -32,6 +34,7 @@ const TABLE_MAX_CHARS = 2048;      // §6.2 decision 5 — atomic-table ceiling
 const HEADING_MAX_CHARS = 192;     // ≈ 48 tokens
 const SUMMARY_MAX_CHARS = 160;     // ≈ 40 tokens
 const MIN_BODY_BUDGET = 300;       // floor so a huge prefix can't starve the body
+const UNUSED_HEADINGS_MAX_CHARS = 400; // more than this in front of one chunk → own chunks
 
 // Figure-chunk gate (task #13 phase 3a): figure OCR is the noisiest text in
 // the corpus — a garbled caption must not become a searchable chunk. Both
@@ -54,6 +57,26 @@ export function truncateMiddle(s: string, max: number): string {
   const head = s.slice(0, keep).replace(/\s+\S*$/, '');
   const tail = s.slice(-keep).replace(/^\S*\s+/, '');
   return `${head} … ${tail}`;
+}
+
+/**
+ * Splits text into pieces of at most `max` characters. Cuts at a line break in
+ * the second half of a piece, else at a space there, else at `max`. Only the
+ * white space at a cut is dropped.
+ */
+export function splitLongText(text: string, max: number): string[] {
+  const out: string[] = [];
+  let rest = text;
+  while (rest.length > max) {
+    const window = rest.slice(0, max + 1);
+    let cut = window.lastIndexOf('\n');
+    if (cut < max / 2) cut = window.search(/\s\S*$/);
+    if (cut < max / 2) cut = max;
+    out.push(rest.slice(0, cut).trimEnd());
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest) out.push(rest);
+  return out;
 }
 
 function sentenceSplit(text: string, budget: number): string[] {
@@ -143,6 +166,10 @@ export class StructuredChunker implements ITextChunker {
   ): Chunk[] {
     const chunks: Chunk[] = [];
     let heading = '';
+    // The current heading block until a chunk uses it, and the older ones that
+    // no chunk used.
+    let openHeading: DocparseBlock | null = null;
+    let unusedHeadings: DocparseBlock[] = [];
     let paraBuf: { text: string; order: number; bbox: DocparseBlock['bbox']; type: string }[] = [];
 
     const unionBbox = (boxes: DocparseBlock['bbox'][]): [number, number, number, number] | undefined => {
@@ -160,14 +187,14 @@ export class StructuredChunker implements ITextChunker {
     // dominant block type, the heading context (also inside the text —
     // stored separately for filters/breadcrumbs), and the contributing
     // block orders + union bbox for deep-links.
-    const meta = (m?: { blockType?: string; orders?: number[]; bboxes?: DocparseBlock['bbox'][] }): ChunkMetadata => ({
+    const meta = (m?: { blockType?: string; orders?: number[]; bboxes?: DocparseBlock['bbox'][]; noHeadingPath?: boolean }): ChunkMetadata => ({
       documentId,
       caseId,
       pageNumber: page.pageNumber,
       chunkIndex: 0, // renumbered by caller
       isExhibit: false,
       ...(m?.blockType ? { blockType: m.blockType } : {}),
-      ...(heading ? { headingPath: heading } : {}),
+      ...(heading && !m?.noHeadingPath ? { headingPath: heading } : {}),
       ...(m?.orders?.length ? { blockOrders: m.orders } : {}),
       ...(m?.bboxes ? (() => { const u = unionBbox(m.bboxes); return u ? { blockBbox: u } : {}; })() : {}),
     });
@@ -175,6 +202,55 @@ export class StructuredChunker implements ITextChunker {
     const prefixFor = (h: string) => sacPrefix + (h ? `${h}\n` : '');
     const bodyBudget = (h: string) =>
       Math.max(MIN_BODY_BUDGET, PROSE_MAX_CHARS - prefixFor(h).length);
+
+    const headingText = (b: DocparseBlock) => b.text.replace(/\n+/g, ' ').trim();
+
+    /** Writes the unused headings as their own chunks. */
+    const emitUnusedHeadings = () => {
+      const budget = Math.max(MIN_BODY_BUDGET, PROSE_MAX_CHARS - sacPrefix.length);
+      let group: DocparseBlock[] = [];
+      const flush = () => {
+        for (const piece of splitLongText(group.map(headingText).join('\n'), budget)) {
+          chunks.push({
+            text: sacPrefix + piece,
+            metadata: meta({
+              blockType: 'heading',
+              orders: group.map(b => b.order),
+              bboxes: group.map(b => b.bbox),
+              noHeadingPath: true,
+            }),
+          });
+        }
+        group = [];
+      };
+      let size = 0;
+      for (const b of unusedHeadings) {
+        const len = headingText(b).length + 1;
+        if (group.length > 0 && size + len > budget) {
+          flush();
+          size = 0;
+        }
+        group.push(b);
+        size += len;
+      }
+      flush();
+      unusedHeadings = [];
+    };
+
+    /**
+     * Adds a chunk under the current heading. Unused headings go in front of
+     * it. They are not counted in the body budget, so no split point moves.
+     */
+    const pushChunk = (body: string, metadata: ChunkMetadata) => {
+      let unused = unusedHeadings.map(b => `${headingText(b)}\n`).join('');
+      if (unused.length > UNUSED_HEADINGS_MAX_CHARS) {
+        emitUnusedHeadings();
+        unused = '';
+      }
+      chunks.push({ text: sacPrefix + unused + (heading ? `${heading}\n` : '') + body, metadata });
+      unusedHeadings = [];
+      openHeading = null;
+    };
 
     const flushParas = () => {
       if (paraBuf.length === 0) return;
@@ -185,14 +261,11 @@ export class StructuredChunker implements ITextChunker {
       const emit = (body: string) => {
         if (!body.trim()) return;
         const types = new Set(contrib.map(c => c.type));
-        chunks.push({
-          text: prefixFor(heading) + body,
-          metadata: meta({
-            blockType: types.has('footnote') && types.size === 1 ? 'footnote' : 'paragraph',
-            orders: contrib.map(c => c.order),
-            bboxes: contrib.map(c => c.bbox),
-          }),
-        });
+        pushChunk(body, meta({
+          blockType: types.has('footnote') && types.size === 1 ? 'footnote' : 'paragraph',
+          orders: contrib.map(c => c.order),
+          bboxes: contrib.map(c => c.bbox),
+        }));
       };
       for (const para of paraBuf) {
         const pieces = para.text.length > budget ? sentenceSplit(para.text, budget) : [para.text];
@@ -212,7 +285,6 @@ export class StructuredChunker implements ITextChunker {
     };
 
     const emitTable = (block: DocparseBlock) => {
-      const prefix = prefixFor(heading);
       const text = block.text.trim();
       if (!text) return;
       const tableMeta = () => ({
@@ -222,7 +294,7 @@ export class StructuredChunker implements ITextChunker {
         ...(block.markdown ? { tableMarkdown: block.markdown } : {}),
       });
       if (text.length <= TABLE_MAX_CHARS) {
-        chunks.push({ text: prefix + text, metadata: tableMeta() });
+        pushChunk(text, tableMeta());
         return;
       }
       // Split on row boundaries, repeating the header row per fragment so
@@ -232,7 +304,7 @@ export class StructuredChunker implements ITextChunker {
       let rows: string[] = [];
       const flushRows = () => {
         if (rows.length === 0) return;
-        chunks.push({ text: prefix + [header, ...rows].join('\n'), metadata: tableMeta() });
+        pushChunk([header, ...rows].join('\n'), tableMeta());
         rows = [];
       };
       let size = header.length;
@@ -251,7 +323,9 @@ export class StructuredChunker implements ITextChunker {
       switch (block.type) {
         case 'heading':
           flushParas();
-          heading = truncateMiddle(block.text.replace(/\n+/g, ' ').trim(), HEADING_MAX_CHARS);
+          if (openHeading) unusedHeadings.push(openHeading);
+          heading = truncateMiddle(headingText(block), HEADING_MAX_CHARS);
+          openHeading = heading ? block : null;
           break;
         case 'table':
           flushParas();
@@ -271,11 +345,9 @@ export class StructuredChunker implements ITextChunker {
           // embedding). block_type='figure' is demoted post-rerank.
           if (figureTextEmbeddable(block.text)) {
             flushParas();
-            const body = truncateMiddle(block.text.trim(), TABLE_MAX_CHARS);
-            chunks.push({
-              text: prefixFor(heading) + 'Figure: ' + body,
-              metadata: meta({ blockType: 'figure', orders: [block.order], bboxes: [block.bbox] }),
-            });
+            for (const piece of splitLongText(block.text.trim(), TABLE_MAX_CHARS)) {
+              pushChunk('Figure: ' + piece, meta({ blockType: 'figure', orders: [block.order], bboxes: [block.bbox] }));
+            }
           }
           break;
         // furniture and marks are excluded from chunk text (§6.2 decision 6)
@@ -288,6 +360,10 @@ export class StructuredChunker implements ITextChunker {
       }
     }
     flushParas();
+
+    // A page with no chunk at all goes to the fallback below, headings included.
+    if (openHeading) unusedHeadings.push(openHeading);
+    if (chunks.length > 0) emitUnusedHeadings();
 
     // LAST RESORT: a page that produced no chunks is unindexable, and no
     // amount of re-embedding changes that — which is exactly what the Fix
@@ -309,17 +385,18 @@ export class StructuredChunker implements ITextChunker {
     //   · signature pages — only `signature` blocks, ~58 chars.
     //   · dotted tables of contents.
     //
-    // So emit one chunk from whatever text the page has. `blockType:
-    // 'page_fallback'` marks it as low-signal for ranking without making it
-    // invisible, and keeps it distinguishable from real prose in provenance.
+    // So emit the whole text of the page, split only when it is over the
+    // budget. `blockType: 'page_fallback'` marks it as low-signal for ranking
+    // without making it invisible, and keeps it distinguishable from real
+    // prose in provenance.
     if (chunks.length === 0) {
       const salvage = (page.blocks ?? [])
         .map(b => b.text?.trim())
         .filter((t): t is string => !!t)
         .join('\n');
-      if (salvage) {
+      for (const piece of splitLongText(salvage, bodyBudget(heading))) {
         chunks.push({
-          text: prefixFor(heading) + truncateMiddle(salvage, bodyBudget(heading)),
+          text: prefixFor(heading) + piece,
           metadata: meta({
             blockType: 'page_fallback',
             orders: (page.blocks ?? []).map(b => b.order),
