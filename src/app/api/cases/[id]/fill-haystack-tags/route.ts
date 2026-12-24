@@ -715,9 +715,11 @@ async function suggestForFiling(args: {
   const outcomes = new Map<string, TagOutcome>();
   const propose = (s: FillTagSuggestion) => {
     out.push(s);
-    outcomes.set(s.field, { reason: 'found', status: s.currentValue == null ? 'proposed' : 'conflict' });
+    const { currentValue } = s;
+    outcomes.set(s.field, { reason: 'found', status: currentValue == null ? 'proposed' : 'conflict', currentValue });
   };
-  const same = (field: string) => outcomes.set(field, { reason: 'same-value', status: 'confirmed' });
+  const same = (field: string, currentValue: unknown) =>
+    outcomes.set(field, { reason: 'same-value', status: 'confirmed', currentValue });
 
   // ─── fileRef — deterministic, NOT AI-extracted (audit §3) ─────────────────
   // For non-Motion kinds where the entity row exposes a documentId column,
@@ -725,7 +727,7 @@ async function suggestForFiling(args: {
   if (fields.includes('fileRef') && target.kind !== 'motion' && target.primaryDocumentId) {
     const current = readCurrentValue(target.row, 'fileRef');
     const proposed = { _kind: 'ref', val: target.primaryDocumentId };
-    if (valuesEqual(current, proposed)) same('fileRef');
+    if (valuesEqual(current, proposed)) same('fileRef', current);
     else {
       propose({
         filingId: target.filingId,
@@ -769,7 +771,7 @@ async function suggestForFiling(args: {
     if (detected) {
       const current = readCurrentValue(target.row, 'filedOn');
       const iso = normalizeIsoDate(detected.iso) ?? detected.iso;
-      if (valuesEqual(current, iso)) same('filedOn');
+      if (valuesEqual(current, iso)) same('filedOn', current);
       else {
         propose({
           filingId: target.filingId,
@@ -793,7 +795,7 @@ async function suggestForFiling(args: {
     if (detected) {
       const current = readCurrentValue(target.row, 'signedOn');
       const iso = normalizeIsoDate(detected.iso) ?? detected.iso;
-      if (valuesEqual(current, iso)) same('signedOn');
+      if (valuesEqual(current, iso)) same('signedOn', current);
       else {
         propose({
           filingId: target.filingId,
@@ -818,7 +820,7 @@ async function suggestForFiling(args: {
       const existingMatch = await findExistingPersonMatch(detected.name, 'courtClerk');
       // Bump to high if there's an exact match (score >= 100)
       const confidence = (existingMatch?.score ?? 0) >= 100 ? 'high' : detected.confidence;
-      if (valuesEqual(current, existingMatch?.id)) same('clerkRef');
+      if (valuesEqual(current, existingMatch?.id)) same('clerkRef', current);
       else {
         propose({
           filingId: target.filingId,

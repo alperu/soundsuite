@@ -47,11 +47,13 @@ export interface TagCheck {
   currentValue: unknown;
 }
 
-/** What a look at one tag gave. `status` is only for a value that was found. */
-export interface TagOutcome {
-  reason: TagReason;
-  status?: 'confirmed' | 'conflict' | 'proposed';
-}
+/**
+ * What a look at one tag gave. `status` is only for a value that was found.
+ * `currentValue` is then the stored value that it was compared with.
+ */
+export type TagOutcome =
+  | { reason: TagReason; status?: undefined }
+  | { reason: TagReason; status: 'confirmed' | 'conflict' | 'proposed'; currentValue: unknown };
 
 /** The status of an EMPTY tag, by reason. A stored value stays `set`. */
 const EMPTY_STATUS: Partial<Record<TagReason, TagStatus>> = {
@@ -90,10 +92,10 @@ export function checkTags(
   const stored = storedValues(kind, row);
   const checks: TagCheck[] = [];
   for (const spec of listedTags(kind)) {
-    const value = stored[spec.name];
+    const outcome = outcomes.get(spec.name);
+    const value = outcome?.status ? outcome.currentValue : stored[spec.name];
     // An unset yes/no marker is an answer, not a gap.
     if (spec.tier === 'marker' && !isSet(value)) continue;
-    const outcome = outcomes.get(spec.name);
     const reason = outcome?.reason ?? (isSet(value) ? undefined : 'no-method');
     const status: TagStatus =
       outcome?.status ??

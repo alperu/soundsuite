@@ -102,6 +102,29 @@ describe('rulesOnly', () => {
   })
 })
 
+it('says the same stored value in the check and in the proposal', async () => {
+  const text = 'FILED 1/2/2020 sample'
+  const column = { filedOn: new Date('2020-03-04T00:00:00Z') }
+  addFiling('cr', "Clerk's Record", { text, row: column })
+  addFiling('crSame', "Clerk's Record", { text, row: { filedOn: new Date('2020-01-02T00:00:00Z') } })
+  addFiling('crCleared', "Clerk's Record", { text, row: column, tags: { filedOn: '' } })
+  addFiling('crOpen', "Clerk's Record", { text: 'sample', row: column })
+  addFiling('dateOnly', 'Notice', { text: 'sample', filingDate: new Date('2020-03-04T00:00:00Z') })
+  const body = await rules()
+  const day = (v: any) => v && String(v).slice(0, 10)
+  expect(['cr', 'crSame', 'crCleared', 'crOpen', 'dateOnly'].map((id) => {
+    const c = find(body, id, 'filedOn')
+    return [id, c.status, c.reason, day(c.currentValue)]
+  })).toEqual([
+    ['cr', 'conflict', 'found', '2020-03-04'],
+    ['crSame', 'confirmed', 'same-value', '2020-01-02'],
+    ['crCleared', 'conflict', 'found', '2020-03-04'],
+    ['crOpen', 'set', 'not-asked', '2020-03-04'],
+    ['dateOnly', 'proposed', 'found', null],
+  ])
+  for (const s of body.suggestions) expect(find(body, s.filingId, s.field).currentValue).toEqual(s.currentValue)
+})
+
 describe('the reason for an empty tag', () => {
   it('is different for each of the six causes', async () => {
     addPerson('p1', 'Jane Sample', { judge: true })
