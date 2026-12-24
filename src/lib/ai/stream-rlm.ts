@@ -15,6 +15,7 @@
 // Static import: models.ts is a pure data module with no side effects and no
 // 'server-only' marker, so it costs nothing here and keeps hostedContextBudget
 // synchronous (the budget is needed inside resolveRlmEndpoint's hot path).
+import type { ReportedMaster } from '@/lib/gpu/resolve-master-url-for-host';
 import { findChatModel } from '@/lib/openrouter/models';
 
 export interface ChatMessage {
@@ -60,6 +61,10 @@ export interface ResolvedRlmEndpoint {
    * RLM_CONTEXT_TOKENS, the sandbox path the hosted model's own window.
    */
   contextTokens: number;
+  /** Sandbox only: the sidecar behind this endpoint and the masters it reports,
+   *  so the request can carry the URL THAT sidecar knows this master by. */
+  sidecarUrl?: string;
+  reportedMasters?: ReportedMaster[];
 }
 
 export interface StreamRlmEvent {
@@ -140,10 +145,12 @@ async function rlmHeaders(resolved: ResolvedRlmEndpoint): Promise<Record<string,
   // none.
   headers[SANDBOX_DOMAIN_HEADER] = SANDBOX_DOMAIN;
   try {
-    const { getCanonicalMasterUrl } = await import('@/lib/gpu/master-identity');
-    const self = await getCanonicalMasterUrl();
+    // Per sidecar, not one canonical URL: hosts reach this master by different
+    // addresses, and the slot lookup is an exact match on the one they use.
+    const { resolveSelfUrlOnSidecar } = await import('@/lib/gpu/resolve-master-url-for-host');
+    const self = await resolveSelfUrlOnSidecar(resolved.sidecarUrl, resolved.reportedMasters);
     if (self) headers[SANDBOX_MASTER_HEADER] = self;
-    else console.warn('[RLM] sandbox call without a canonical master URL — the sidecar will 409 if more than one master has a key');
+    else console.warn(`[RLM] sandbox call to ${resolved.host} without a master URL — the sidecar will 409 if more than one master has a key. Set the master URL for this host on /admin/host-provisioning, or SOUND_SUITE_MASTER_URL.`);
   } catch (err) {
     console.warn(`[RLM] could not resolve this master's URL for the sandbox header: ${(err as Error).message}`);
   }
@@ -461,7 +468,12 @@ function resolveSandboxEndpoint(
       } else {
         console.warn(`[RLM] DEGRADED: falling back to ${where} — ss-rlm is unavailable`);
       }
-      return { endpoint: `http://${host}:${RLM_SANDBOX_PORT}`, host, sandbox: true, model: sandboxModel, contextTokens: budget };
+      const reportedMasters = (s.sidecarStatus as { masters?: ReportedMaster[] } | undefined)?.masters;
+      return {
+        endpoint: `http://${host}:${RLM_SANDBOX_PORT}`, host, sandbox: true, model: sandboxModel, contextTokens: budget,
+        sidecarUrl: s.url,
+        ...(Array.isArray(reportedMasters) ? { reportedMasters } : {}),
+      };
     } catch { /* skip */ }
   }
   const note = skipped.length ? ` (skipped already-failed: ${skipped.join(', ')})` : '';

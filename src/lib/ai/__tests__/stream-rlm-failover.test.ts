@@ -18,6 +18,16 @@ jest.mock('@/lib/db/config', () => ({ getConfig: jest.fn() }));
 jest.mock('@/lib/gpu/master-identity', () => ({
   getCanonicalMasterUrl: jest.fn().mockResolvedValue('http://master:3000'),
 }));
+jest.mock('@/lib/db/fleet-source', () => ({ followedProvisioning: jest.fn().mockResolvedValue(null) }));
+jest.mock('@/lib/db/prisma', () => ({
+  prisma: {
+    hostProvisioning: {
+      findMany: jest.fn().mockResolvedValue([
+        { sidecarUrl: 'http://sidecar-b:8098', hostOsOverride: null, masterUrlForHost: 'http://master-vpn:3000', masterWsPortForHost: null, notes: null },
+      ]),
+    },
+  },
+}));
 
 import { getFleetStatus } from '@/lib/gpu/fleet-router';
 import { getConfig } from '@/lib/db/config';
@@ -107,6 +117,16 @@ describe('streamRlm — failover across sandbox hosts', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(events.some((e) => e.type === 'error')).toBe(false);
     expect(answerText(events)).toContain('answer from b');
+  });
+
+  it('names this master by the URL each sidecar knows, also after a failover', async () => {
+    const fetchMock = jest.fn().mockResolvedValueOnce(httpErr(503)).mockResolvedValueOnce(okCompletion('ok'));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await drain(streamRlm({ messages: msgs }));
+
+    const sent = fetchMock.mock.calls.map(([, init]) => init.headers['X-SoundSuite-Master']);
+    expect(sent).toEqual(['http://master:3000', 'http://master-vpn:3000']);
   });
 
   it('a 4xx does NOT fail over — it is our request, and would repeat on every host', async () => {

@@ -156,6 +156,9 @@ describe('resolveRlmEndpoint — ss-rlm-sandbox fallback', () => {
       // not ss-rlm's 40960 vLLM ceiling. Written as a literal rather than
       // recomputed, so changing either input has to be deliberate.
       contextTokens: 943_718,
+      // Which sidecar this is, so the request can name this master by the URL
+      // that sidecar knows (resolveSelfUrlOnSidecar).
+      sidecarUrl: 'http://sidecar-a:8098',
     });
     expect(resolved!.contextTokens).toBeGreaterThan(RLM_CONTEXT_TOKENS);
   });

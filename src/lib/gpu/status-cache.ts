@@ -83,6 +83,8 @@ export interface CachedSidecarStatus {
     connectionMode: 'websocket' | 'http' | 'disconnected';
     lastHeartbeatAt?: number;
     lastSeenServerVersion?: string;
+    /** This master's ss-rlm-sandbox slot on the sidecar (presence only, never the key). */
+    virtualInference?: { openrouter?: string; domain?: string };
   }>;
   /**
    * Sidecar's own timestamp of the latest config push it accepted from ANY
