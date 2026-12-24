@@ -6,7 +6,7 @@ import {
 } from '../tool-types';
 import { SearchQuery, MatchQuery, BooleanQuery, Occur, Operator } from '../../vector/vector-store';
 import { keywordIndexGap } from '../../vector/keyword-index';
-import { guardClauses, keepInScope } from '../../vector/where-clause';
+import { guardClauses, keepInScope, outOfScopeWarning } from '../../vector/where-clause';
 import type { FullTextQuery } from '../../vector/vector-store';
 import { buildRecordCitationInput } from '../../citations/record-citation-input';
 import { QueryPreprocessor } from '../../search/query-preprocessor';
@@ -456,7 +456,7 @@ export class QueryCaseKnowledgeTool extends BaseMCPTool<
     const rowScope = { caseIds: caseScopeIds(scope), recordStatus };
     const scoped = keepInScope(searchResults, rowScope);
     searchResults = scoped.rows;
-    if (scoped.warning) warnings.push(scoped.warning);
+    if (scoped.dropped > 0) warnings.push(outOfScopeWarning(scoped.dropped));
     if (searchMode !== 'vector') {
       // Read after the search: rows added in between can only add a warning.
       const gap = keywordIndexGap(await context.vectorStore.tableState?.());

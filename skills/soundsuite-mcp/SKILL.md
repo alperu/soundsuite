@@ -184,6 +184,25 @@ cap; results paginate via `nextCursor`.
   limit, caseId, caseIds, cursor, documentId, pages, whereClauses }
 ```
 
+**Many phrases, one answer for each.** Do not join phrases with `|`: a row names one hit only, and a
+common phrase fills the page. Send `patterns` instead of `pattern` (1 to 50 phrases, plain text, not regex):
+
+```jsonc
+{ patterns: ["copper lantern", "$500 (net)"], perPatternLimit: 5, caseId: "…" }
+```
+
+`phrases[]` gives each phrase a `status`:
+
+| status | Meaning |
+|---|---|
+| `found` | `count` chunks hold it on the page. `chunkIds` names the first rows. `more: true`: rows were left out |
+| `absent-over-index` | The scan read every chunk in scope and did not find it |
+| `not-reached` | Not found, but the scan did not read everything. **It is not an absence** |
+
+Each row names every phrase that it holds, in `matches`. `contextOnly` counts chunks where the phrase is
+only in the line that the indexer adds, not on the page. A phrase also matches inside a longer word. It
+does not match over a chunk break or a page break. `limit`, `cursor` and `mode` do not go with `patterns`.
+
 **Is this phrase on that page?** Send `documentId` and `pages`:
 
 ```jsonc

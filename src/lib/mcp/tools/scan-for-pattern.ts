@@ -7,7 +7,7 @@ import {
 } from '../tool-types';
 import { SearchQuery, SearchResult, MatchQuery, Operator, type VectorStore } from '../../vector/vector-store';
 import { keywordIndexGap } from '../../vector/keyword-index';
-import { guardClauses, keepInScope } from '../../vector/where-clause';
+import { guardClauses, keepInScope, outOfScopeWarning } from '../../vector/where-clause';
 import { splitContextLine } from '../../ingestion/context-line';
 import { buildRecordCitationInput } from '../../citations/record-citation-input';
 import { attachMotionIds } from '../motion-resolution';
@@ -19,7 +19,12 @@ import { buildCaseCitationContexts, defaultCitationContext, type CaseCitationCon
 export type ScanStrategy = 'fts+regex' | 'full-scan';
 
 export interface ScanForPatternParams {
-  pattern: string;
+  /** One regex. Send this or `patterns`, not both. */
+  pattern?: string;
+  /** Plain-text phrases, with an answer for each (docs/tasks/92). */
+  patterns?: string[];
+  /** Rows to return for each phrase. It does not bound what is read. */
+  perPatternLimit?: number;
   caseId?: string;
   /** Subset scope — mutually exclusive with `caseId`. Becomes `case_id IN (…)`. */
   caseIds?: string[];
@@ -58,6 +63,29 @@ export interface ScanForPatternParams {
   fold?: boolean;
 }
 
+/** The answer for one entry of `patterns`. */
+export interface PhraseAnswer {
+  phrase: string;
+  /** `absent-over-index` comes only from a scan that read every chunk in scope. */
+  status: 'found' | 'absent-over-index' | 'not-reached';
+  /** Chunks that hold the phrase in their page text. */
+  count: number;
+  /** The scan stopped early, so the real count can be higher. */
+  countIsMinimum?: true;
+  /** More chunks hold it than `chunkIds` lists. */
+  more?: true;
+  /** Chunks that hold it only in the line the indexer added. Not on the page. */
+  contextOnly?: number;
+  /** The first chunks that hold it. Each one is a row of `results`. */
+  chunkIds: string[];
+}
+
+interface PhraseMatch {
+  phrase: string;
+  match: string;
+  matchIn: 'page' | 'context';
+}
+
 export interface ScanForPatternResult {
   results: Array<{
     text: string;
@@ -71,6 +99,8 @@ export interface ScanForPatternResult {
      *  line the indexer added before it (case, filing type, summary), which is
      *  not on the page. Absent when nothing in the row matched. */
     matchIn?: 'page' | 'context';
+    /** With `patterns`: every phrase that this row holds. */
+    matches?: PhraseMatch[];
     citation?: string;
     citationShort?: string;
     filingType?: string;
@@ -83,6 +113,8 @@ export interface ScanForPatternResult {
     motionId?: string;
     filingSlug?: string;
   }>;
+  /** With `patterns`: one answer for each phrase, in the order they were sent. */
+  phrases?: PhraseAnswer[];
   /** How this page was produced. `full-scan` = regex run over the raw text column. */
   strategy: ScanStrategy;
   /** FTS candidates retrieved before the regex post-filter (`fts+regex` only). */
@@ -642,7 +674,10 @@ function preparePattern(
     try { return new RegExp(s, 'i'); } catch { return null; }
   };
 
-  const base = opts.literal ? escapeLiteral(pattern) : pattern;
+  // Fold first: `…` folds to three dots, and an unescaped dot matches anything.
+  const base = opts.literal
+    ? escapeLiteral(opts.fold ? foldText(pattern) : pattern)
+    : pattern;
   const strictSource = opts.fold ? foldText(base) : base;
   const tolerant = opts.linePermissive
     ? insertLineTolerance(strictSource)
@@ -670,6 +705,52 @@ function preparePattern(
     lineTolerant: lineTolerant && regex !== null,
     degraded,
   };
+}
+
+/**
+ * The first hit of `patterns`, cut from the RAW text. Folding can change the
+ * length, so the match is found in the folded text and mapped back: a caller
+ * must see and cite what the document says.
+ *
+ * The page text comes first: a hit in the added line is not on the page, and it
+ * must not hide the real one (docs/tasks/85). The whole text comes last, for a
+ * match that runs over the end of the added line.
+ */
+function locateMatch(
+  text: string,
+  patterns: RegExp[],
+  fold: boolean,
+): { match: string; matchIn?: 'page' | 'context' } {
+  const { context: addedLine, page } = splitContextLine(text);
+  for (const [raw, matchIn] of [[page, 'page'], [addedLine, 'context'], [text, 'context']] as const) {
+    const { text: haystack, map } = fold ? foldWithMap(raw) : { text: raw, map: null };
+    for (const re of patterns) {
+      const m = re.exec(haystack);
+      if (!m) continue;
+      const end = m.index + m[0].length;
+      return { match: raw.slice(map ? map[m.index] : m.index, map ? map[end] : end), matchIn };
+    }
+  }
+  return { match: '' };
+}
+
+const CROSSED_LINE_WARNING =
+  'At least one match on this page spans a printed transcript line number: it ' +
+  'matched with line-number tolerance, not as contiguous text. Check the line ' +
+  'break before quoting it. Pass `linePermissive: false` for strict spacing.';
+
+/**
+ * True when a regex reads like plain text: `$500 (net)` compiles, cannot match
+ * its own text, and would end in a proven absence. Only a hint, so it may miss.
+ */
+function readsAsPlainText(pattern: string): boolean {
+  const bare = pattern.replace(/\\[\s\S]|\[(?:\\[\s\S]|[^\]\\])*\]/g, '\0');
+  return (
+    /\$[^|)]/.test(bare) || //                              `$500`: nothing can follow the end
+    /(?:^|\s)\([\w ,.'’-]+\)(?=$|[\s,.;:])/.test(bare) || // `paid (net) today`
+    /\s\w*[A-Za-z](?<!s)\?$/.test(bare) || //               `did he go?`, not `these motions?`
+    /(?:^|\s)(?:[A-Za-z]?\+)(?=$|[\s,.])/.test(bare) //     `A+ rating`, `one + two`
+  );
 }
 
 /** Cursor payload. Opaque to callers; validated against the query on reuse. */
@@ -743,6 +824,10 @@ const SCAN_MAX_ROWS = 250_000;
 const MAX_PAGE_LIMIT = 200;
 /** Most document pages one call may name. */
 const MAX_PAGES = 100;
+/** Most phrases one call may send. Each is tested on every chunk in scope. */
+const MAX_PHRASES = 50;
+const DEFAULT_PER_PHRASE = 5;
+const MAX_PER_PHRASE = 50;
 
 function invalidParams(message: string): Error {
   const err: any = new Error(message);
@@ -799,15 +884,37 @@ export class ScanForPatternTool extends BaseMCPTool<
         'of a brief still finds the corpus form. ' +
         '`matchIn` says where the match is: "page" is document text; "context" is only the ' +
         'line the indexer added (case, filing type, summary) and is NOT on the page. Count ' +
-        'only "page" rows as a quotation.',
-      version: '1.10.0',
+        'only "page" rows as a quotation. With `pattern`, `match` names ONE hit: a row can hold ' +
+        'the other branches of a `|` too. To check several phrases, send `patterns`: plain text, ' +
+        'one answer for each in `phrases[]` (found, absent-over-index or not-reached), and every ' +
+        'phrase that a row holds in `matches`.',
+      version: '1.11.0',
       category: 'search',
       inputSchema: {
         type: 'object',
         properties: {
           pattern: {
             type: 'string',
-            description: 'Regex pattern to search for',
+            description:
+              'Regex pattern to search for. Send this or `patterns`. Here `$ ( ) ? + . |` are regex: ' +
+              'for plain text, use `patterns`.',
+          },
+          patterns: {
+            type: 'array',
+            items: { type: 'string' },
+            minItems: 1,
+            maxItems: MAX_PHRASES,
+            description:
+              `Phrases to find (1 to ${MAX_PHRASES}), as plain text, not regex. One read of the scope tests ` +
+              'each phrase on each chunk, and `phrases[]` gives each its own status and count. A phrase ' +
+              'also matches inside a longer word. It does not match over a chunk break or a page break. ' +
+              'Not with `pattern`, `limit`, `cursor` or `mode`.',
+          },
+          perPatternLimit: {
+            type: 'integer',
+            description:
+              `Rows to return for each phrase of \`patterns\` (default ${DEFAULT_PER_PHRASE}, max ${MAX_PER_PHRASE}). It does ` +
+              'not bound what is read, so `count` stays exact.',
           },
           caseId: {
             type: 'string',
@@ -881,7 +988,8 @@ export class ScanForPatternTool extends BaseMCPTool<
               'exact glyph.',
           },
         },
-        required: ['pattern'],
+        // `pattern` or `patterns`: see validateParams.
+        required: [],
       },
     };
   }
@@ -903,10 +1011,13 @@ export class ScanForPatternTool extends BaseMCPTool<
         throw invalidParams(`pages must be 1 to ${MAX_PAGES} whole numbers, each 1 or more`);
       }
     }
-    if (!params.pattern || typeof params.pattern !== 'string') {
-      const err: any = new Error('Missing or invalid pattern parameter');
-      err.code = 'INVALID_PARAMS';
-      throw err;
+    if (params.patterns) {
+      this.validatePhrases(params);
+      return;
+    }
+    if (params.perPatternLimit != null) throw invalidParams('perPatternLimit goes with patterns, not pattern');
+    if (!params.pattern || typeof params.pattern !== 'string' || !params.pattern.trim()) {
+      throw invalidParams('Missing or invalid pattern parameter: send pattern (one regex) or patterns (phrases)');
     }
     try {
       new RegExp(params.pattern);
@@ -926,6 +1037,23 @@ export class ScanForPatternTool extends BaseMCPTool<
       );
       err.code = 'INVALID_REGEX';
       throw err;
+    }
+  }
+
+  private validatePhrases(params: ScanForPatternParams): void {
+    const patterns = params.patterns!;
+    if (params.pattern) throw invalidParams('Send pattern or patterns, not both');
+    if (patterns.length === 0 || patterns.length > MAX_PHRASES) {
+      throw invalidParams(`patterns must hold 1 to ${MAX_PHRASES} phrases`);
+    }
+    const blank = patterns.findIndex((p) => !foldText(p).trim());
+    if (blank >= 0) throw invalidParams(`patterns[${blank}] has no text to find`);
+    if (params.limit != null) throw invalidParams('With patterns, use perPatternLimit instead of limit');
+    if (params.cursor) throw invalidParams('cursor does not go with patterns: one call reads the whole scope');
+    if (params.mode) throw invalidParams('mode does not go with patterns: each phrase is always verified');
+    const per = params.perPatternLimit;
+    if (per != null && (per < 1 || per > MAX_PER_PHRASE)) {
+      throw invalidParams(`perPatternLimit must be 1 to ${MAX_PER_PHRASE}`);
     }
   }
 
@@ -995,27 +1123,15 @@ export class ScanForPatternTool extends BaseMCPTool<
     return { matches, scanned, truncated, nextOffset };
   }
 
-  async executeImpl(
+  /** The case ids to search. Checks them, and that `documentId` is in them. */
+  private async resolveTargetScope(
     params: ScanForPatternParams,
     context: ToolExecutionContext,
-    _config: ToolConfigEntry,
-  ): Promise<ScanForPatternResult> {
-    const { pattern, whereClauses } = params;
-    const documentId = params.documentId || undefined;
-    const pages = params.pages?.length ? [...new Set(params.pages)].sort((a, b) => a - b) : undefined;
-    const limit = Math.max(1, Math.min(params.limit ?? 10, MAX_PAGE_LIMIT));
-    const warnings: string[] = [];
-    const mode: 'phrase' | 'keyword' = params.mode === 'keyword' ? 'keyword' : 'phrase';
-    const linePermissive = params.linePermissive !== false;
-    const foldEnabled = params.fold !== false;
-
+  ): Promise<string[]> {
     // Mutual exclusion + existence in one place; a bad id fails here with
     // INVALID_PARAMS rather than returning an empty page (docs/tasks/12 §4).
-    const scope = await resolveCaseScope(params, context.database);
-    const scopeIds = caseScopeIds(scope);
-    // Single-case metadata lookups below still key off one id.
-    const caseId = scope.caseId;
-
+    const scopeIds = caseScopeIds(await resolveCaseScope(params, context.database));
+    const { documentId } = params;
     if (documentId) {
       const owner = await context.database.document.findUnique({
         where: { id: documentId }, select: { caseId: true },
@@ -1025,6 +1141,340 @@ export class ScanForPatternTool extends BaseMCPTool<
         throw invalidParams(`document "${documentId}" is not in the case you asked for`);
       }
     }
+    return scopeIds;
+  }
+
+  /**
+   * What one call reads: one version of the table, the filter, and the words for
+   * a zero. Both ways to call the tool use it, so they cannot disagree about
+   * when an absence is proven.
+   */
+  private async openTarget(
+    params: ScanForPatternParams,
+    context: ToolExecutionContext,
+    scopeIds: string[],
+    firstPage: boolean,
+  ) {
+    const warnings: string[] = [];
+    // One view of the newest table version for the whole call, so rows cannot
+    // move under it. A test double may have neither method.
+    const store = (await context.vectorStore?.snapshot?.()) ?? context.vectorStore;
+    const table = (await store?.tableState?.()) ?? null;
+
+    const documentId = params.documentId || undefined;
+    const pages = params.pages?.length ? [...new Set(params.pages)].sort((a, b) => a - b) : undefined;
+    const hasClauses = !!params.whereClauses?.length;
+    const parts = {
+      ...caseScopeFilter({ caseIds: scopeIds.length > 1 ? scopeIds : undefined, caseId: scopeIds[0] }),
+      ...(hasClauses ? { _rawWhere: [...params.whereClauses!] } : {}),
+      ...(documentId ? { documentId } : {}),
+      ...(pages ? { pages } : {}),
+    };
+    const filter: Record<string, any> | undefined = Object.keys(parts).length > 0 ? parts : undefined;
+
+    // ── What a filter covers (docs/tasks/89) ──────────────────────────────
+    // The corpus denominator counts whole cases. With a filter, a zero speaks
+    // for the chunks that the filter allows, and for no others.
+    const filterName = [
+      ...(documentId ? [pages ? `${pageList(pages)} of this document` : 'this document'] : []),
+      ...(hasClauses ? ['`whereClauses`'] : []),
+    ].join(' and ');
+    const chunkPages = filterName && firstPage ? await store?.chunkPages?.(filter!) : undefined;
+    /** Chunks the filter allows. `undefined`: no filter, or the count is not known. */
+    const covered = chunkPages?.length;
+
+    if (covered === 0) {
+      const where = hasClauses
+        ? `that ${filterName} allow${documentId ? '' : 's'}`
+        : `for this document${pages ? ' and page' : ''}`;
+      warnings.push(
+        `No indexed text ${where}. Nothing was searched. This is not an absence: the page may ` +
+        'have no OCR text, or the document may not be indexed.',
+      );
+    } else if (chunkPages && pages) {
+      const empty = pages.filter((p) => !chunkPages.includes(p));
+      const list = pageList(empty);
+      if (empty.length > 0) {
+        warnings.push(
+          `${list[0].toUpperCase()}${list.slice(1)} ${empty.length === 1 ? 'has' : 'have'} no indexed ` +
+          'text, so nothing was searched there. This answer does not speak for it.',
+        );
+      }
+    }
+
+    const filteredAbsence =
+      `proven absent from those ${covered?.toLocaleString('en-US')} chunks only (${filterName}). ` +
+      'The other chunks were not searched';
+
+    /**
+     * What a scan that read `scanned` chunks to the end of the table, and matched
+     * nothing, has shown. Both numbers are quoted: a gap between the chunks read
+     * and the store's count is itself a finding (docs/tasks/33 and 83).
+     */
+    const absence = async (scanned: number): Promise<{ proven: boolean; says: string }> => {
+      const denominator = await getCorpusDenominator(context, scopeIds);
+      const read = scanned.toLocaleString('en-US');
+      const total = denominator?.indexedChunks ?? 0;
+      const inScope = total.toLocaleString('en-US');
+      if (covered !== undefined && scanned >= covered) {
+        return {
+          proven: true,
+          says:
+            `The scan read ${read}${total ? ` of the ${inScope}` : ''} chunks in scope, all that the ` +
+            `filter allows, and matched nothing: ${filteredAbsence}.`,
+        };
+      }
+      const missing = (covered ?? total) - scanned;
+      if (missing > 0) {
+        return {
+          proven: false,
+          says: filterName && covered === undefined
+            ? `The scan read ${read} of the ${inScope} chunks in scope with a filter ` +
+              `(${filterName}), and matched nothing. The other chunks were not searched.`
+            : `The scan read ${read} chunks and matched nothing, but the index holds ` +
+              `${(covered ?? total).toLocaleString('en-US')} in scope: ` +
+              `${missing.toLocaleString('en-US')} chunks were not read. This is not ` +
+              'proof of absence. Run the scan again.',
+        };
+      }
+      return {
+        proven: true,
+        says:
+          `The scan read all ${read} chunks in scope to the ` +
+          `end of the table and matched nothing: ${provenAbsenceClause(denominator)}.`,
+      };
+    };
+
+    return {
+      store,
+      table,
+      scanSupported: typeof (store as any)?.scanTextColumn === 'function',
+      filter,
+      filterName,
+      covered,
+      filteredAbsence,
+      absence,
+      rowScope: { caseIds: scopeIds, documentId, pages },
+      warnings,
+    };
+  }
+
+  /**
+   * One answer for each phrase (docs/tasks/92). Reads the whole scope once and
+   * tests each phrase on its own: one joined regex would hide a short phrase
+   * inside a longer one, and a common phrase would fill the page.
+   */
+  private async scanPhrases(
+    params: ScanForPatternParams,
+    patterns: string[],
+    context: ToolExecutionContext,
+  ): Promise<ScanForPatternResult> {
+    const perPhrase = params.perPatternLimit ?? DEFAULT_PER_PHRASE;
+    const fold = params.fold !== false;
+    const scopeIds = await this.resolveTargetScope(params, context);
+    const target = await this.openTarget(params, context, scopeIds, true);
+    const warnings = target.warnings;
+
+    const phrases = [...new Set(patterns)].map((phrase) => ({
+      // A pasted quote can hold a line end or two spaces where the page has one.
+      ...preparePattern(phrase.trim().replace(/\s+/g, ' '), {
+        literal: true, linePermissive: params.linePermissive !== false, fold,
+      }),
+      phrase,
+      count: 0,
+      contextOnly: 0,
+      chunkIds: [] as string[],
+    }));
+    const rows = new Map<string, SearchResultRow>();
+    let scanned = 0;
+    let dropped = 0;
+    let truncated = false;
+    let complete = false;
+
+    if (!target.scanSupported) {
+      warnings.push('The vector store does not support a full text scan, so nothing was searched.');
+    } else if (target.covered !== 0) {
+      const deadline = Date.now() + SCAN_TIME_BUDGET_MS;
+      while (!complete) {
+        if (Date.now() > deadline || scanned >= SCAN_MAX_ROWS) {
+          truncated = true;
+          break;
+        }
+        const batch = await target.store.scanTextColumn({
+          filter: target.filter, limit: SCAN_BATCH, offset: scanned,
+        });
+        scanned += batch.length;
+        complete = batch.length < SCAN_BATCH;
+
+        const kept = keepInScope(batch, target.rowScope);
+        dropped += kept.dropped;
+        for (const row of kept.rows) {
+          const { page } = splitContextLine(row.text);
+          const pageText = fold ? foldText(page) : page;
+          const wholeText = page === row.text ? null : fold ? foldText(row.text) : row.text;
+          for (const p of phrases) {
+            if (p.regex!.test(pageText)) {
+              p.count++;
+              if (p.chunkIds.length < perPhrase) {
+                p.chunkIds.push(row.chunkId);
+                rows.set(row.chunkId, row);
+              }
+            } else if (wholeText !== null && p.regex!.test(wholeText)) {
+              p.contextOnly++;
+            }
+          }
+        }
+      }
+    }
+    if (dropped > 0) warnings.push(outOfScopeWarning(dropped));
+    if (truncated) {
+      warnings.push(
+        `Scan stopped after ${scanned} rows (time box). A count is a minimum, and a phrase with the ` +
+        'status `not-reached` was not found so far: it is not absent. Search fewer cases, or one document.',
+      );
+    }
+
+    let proven = false;
+    if (complete && phrases.some((p) => p.count === 0)) {
+      const absence = await target.absence(scanned);
+      proven = absence.proven;
+      warnings.push(proven ? `Phrases with the status \`absent-over-index\`: ${absence.says}` : absence.says);
+    }
+
+    const crossed = new Set<string>();
+    const results = await this.enrichRows([...rows.values()], context, scopeIds, (text) => {
+      const matches: PhraseMatch[] = [];
+      for (const p of phrases) {
+        const { match, matchIn } = locateMatch(text, [p.regex!], fold);
+        if (!matchIn) continue;
+        matches.push({ phrase: p.phrase, match, matchIn });
+        if (p.lineTolerant && !p.strictRegex!.test(fold ? foldText(match) : match)) crossed.add(p.phrase);
+      }
+      const first = matches.find((m) => m.matchIn === 'page')!;
+      return { match: first.match, matchIn: first.matchIn, matches };
+    });
+    if (crossed.size > 0) warnings.push(CROSSED_LINE_WARNING);
+    if (phrases.some((p) => p.contextOnly > 0)) {
+      warnings.push(
+        '`contextOnly` counts chunks where a phrase is only in the line that the indexer adds (case, ' +
+        'filing type, summary). That line is not on the page, so these are not in `count`.',
+      );
+    }
+
+    context.logger.info('Phrase scan completed', { phrases: phrases.length, scanned, truncated });
+
+    return {
+      results,
+      phrases: phrases.map((p) => ({
+        phrase: p.phrase,
+        status: p.count > 0 ? 'found' : proven ? 'absent-over-index' : 'not-reached',
+        count: p.count,
+        ...(truncated && p.count > 0 ? { countIsMinimum: true as const } : {}),
+        ...(p.count > 0 && (truncated || p.count > p.chunkIds.length) ? { more: true as const } : {}),
+        ...(p.contextOnly > 0 ? { contextOnly: p.contextOnly } : {}),
+        chunkIds: p.chunkIds,
+      })),
+      strategy: 'full-scan',
+      scanned,
+      ...(truncated ? { truncated } : {}),
+      warnings,
+    };
+  }
+
+  /** Add the document name, the match, the citation and the motion to each row. */
+  private async enrichRows<TMatch extends { match: string; matchIn?: 'page' | 'context' }>(
+    rows: SearchResultRow[],
+    context: ToolExecutionContext,
+    scopeIds: string[],
+    locate: (text: string) => TMatch,
+  ) {
+    // Per-case citation context (formatter + volume counts + docket number)
+    // for every case in scope. `caseIds` gets the same quality `caseId` does;
+    // a multi-case page formats each row with its own case's context.
+    const citationContexts = await buildCaseCitationContexts(scopeIds, context.database);
+    const fallbackContext = defaultCitationContext();
+    const contextFor = (rowCaseId?: string): CaseCitationContext =>
+      (rowCaseId ? citationContexts.get(rowCaseId) : undefined) ?? fallbackContext;
+
+    // documentId -> filingId for the returned hits, consumed by the single
+    // batched motion lookup after enrichment.
+    const docFilingIds = new Map<string, string>();
+
+    // Enrich results with document names, matches, and citations
+    const enrichedResults = await Promise.all(
+      rows.map(async (result) => {
+        const document = await context.database.document.findUnique({
+          where: { id: result.metadata.documentId },
+          select: { fileName: true, filing: true, case: true, documentType: true },
+        });
+
+        // The chunk row already carries case_id; fall back to the Document's
+        // case relation for rows indexed before the column was stamped.
+        const rowCaseId: string | undefined =
+          result.metadata.caseId || (document as any)?.case?.id || (scopeIds.length === 1 ? scopeIds[0] : undefined);
+        const caseCtx = contextFor(rowCaseId);
+        const filingId: string | undefined = (document as any)?.filing?.id;
+        if (filingId && result.metadata.documentId) {
+          docFilingIds.set(result.metadata.documentId, filingId);
+        }
+
+        const located = locate(result.text);
+        const citationInput = buildRecordCitationInput(result, document, caseCtx);
+        const { filingType, volumeNumber, caseNumber } = citationInput;
+        const formatted = caseCtx.formatter.format(citationInput);
+
+        return {
+          text: result.text,
+          // `get_chunk_context` takes a chunkId and its description names this
+          // tool as a source for one. Without this field that entry path does
+          // not exist — found by calling the two tools in sequence, which no
+          // unit test does.
+          chunkId: result.chunkId,
+          document: document?.fileName || 'Unknown',
+          page: result.metadata.pageNumber,
+          ...located,
+          citation: formatted.full,
+          citationShort: formatted.short,
+          filingType,
+          volumeNumber,
+          caseNumber,
+          caseId: rowCaseId,
+          // Filled by the batched motion lookup below — one query for the
+          // whole result set, never one per item.
+          motionId: undefined as string | undefined,
+          filingSlug: (document as any)?.filing?.slug || undefined,
+          // ChunkProvenance parity with query_case_knowledge (task #13
+          // phase 3c) — optional until backfilled
+          documentId: result.metadata.documentId || undefined,
+          blockType: result.metadata.blockType || undefined,
+          headingPath: result.metadata.headingPath || undefined,
+          speakers: result.metadata.speakers || undefined,
+          tableMarkdown: result.metadata.tableMarkdown || undefined,
+        };
+      }),
+    );
+
+    await attachMotionIds(context, enrichedResults, docFilingIds);
+    return enrichedResults;
+  }
+
+
+  async executeImpl(
+    params: ScanForPatternParams,
+    context: ToolExecutionContext,
+    _config: ToolConfigEntry,
+  ): Promise<ScanForPatternResult> {
+    if (params.patterns) return this.scanPhrases(params, params.patterns, context);
+
+    const pattern = params.pattern!; // validateParams
+    const { whereClauses, documentId, pages } = params;
+    const limit = Math.max(1, Math.min(params.limit ?? 10, MAX_PAGE_LIMIT));
+    const warnings: string[] = [];
+    const mode: 'phrase' | 'keyword' = params.mode === 'keyword' ? 'keyword' : 'phrase';
+    const linePermissive = params.linePermissive !== false;
+    const foldEnabled = params.fold !== false;
+
+    const scopeIds = await this.resolveTargetScope(params, context);
 
     context.logger.info('Handling scan_for_pattern', { pattern, caseCount: scopeIds.length, limit });
 
@@ -1094,6 +1544,13 @@ export class ScanForPatternTool extends BaseMCPTool<
     const foldFor = (text: string): string => (foldEnabled ? foldText(text) : text);
     const matchesPattern = (text: string): boolean =>
       matchRegex !== null && matchRegex.test(foldFor(text));
+
+    if (looksLikeRegex && readsAsPlainText(pattern)) {
+      warnings.push(
+        'This pattern reads like plain text, but `$ ( ) ? +` are regex here, so it may not match its ' +
+        'own words. To find the text as written, send it in `patterns`.',
+      );
+    }
 
     if (prepared.degraded) {
       warnings.push(
@@ -1175,11 +1632,10 @@ export class ScanForPatternTool extends BaseMCPTool<
     const coveredKeywordSet =
       looksLikeRegex && !!regex && !uncoveredBranch && safe.length > 0 && unproven.length === 0;
     const zeroCandidateEligible = !!regex && !/\s/.test(pattern) && !pattern.includes('|');
-    // One view of the newest table version for the whole call, so rows cannot
-    // move under it. A test double may have neither method.
-    const store = (await context.vectorStore?.snapshot?.()) ?? context.vectorStore;
-    const table = (await store?.tableState?.()) ?? null;
-    const scanSupported = typeof (store as any)?.scanTextColumn === 'function';
+    const target = await this.openTarget(params, context, scopeIds, !cursor);
+    const { store, table, scanSupported, filter, filterName, covered } = target;
+    warnings.push(...target.warnings);
+    if (covered === 0) return { results: [], strategy: 'full-scan', scanned: 0, warnings };
     /** Chunks a keyword search may miss matches in (docs/tasks/84). */
     const unindexed = table?.unindexedRows ?? 0;
     /**
@@ -1187,48 +1643,6 @@ export class ScanForPatternTool extends BaseMCPTool<
      * The dashboard sends no session id. It keeps its fast path and a warning.
      */
     const indexBehind = unindexed > 0 && !!context.sessionId && verify && scanSupported;
-
-    // Retrieval scope, shared by both paths so the full scan never widens it.
-    let filter: Record<string, any> | undefined;
-    const scopeFilter = caseScopeFilter(scope);
-    if (Object.keys(scopeFilter).length > 0) filter = { ...scopeFilter };
-    if (whereClauses && whereClauses.length > 0) {
-      filter = { ...(filter ?? {}), _rawWhere: [...whereClauses] };
-    }
-    if (documentId) filter = { ...(filter ?? {}), documentId, ...(pages ? { pages } : {}) };
-
-    // ── What a filter covers (docs/tasks/89) ──────────────────────────────
-    // The corpus denominator counts whole cases. With a filter, a zero speaks
-    // for the chunks that the filter allows, and for no others.
-    const filterName = [
-      ...(documentId ? [pages ? `${pageList(pages)} of this document` : 'this document'] : []),
-      ...(whereClauses?.length ? ['`whereClauses`'] : []),
-    ].join(' and ');
-    const chunkPages = filterName && !cursor ? await store?.chunkPages?.(filter!) : undefined;
-    /** Chunks the filter allows. `undefined`: no filter, or the count is not known. */
-    const covered = chunkPages?.length;
-
-    if (covered === 0) {
-      const where = whereClauses?.length
-        ? `that ${filterName} allow${documentId ? '' : 's'}`
-        : `for this document${pages ? ' and page' : ''}`;
-      warnings.push(
-        `No indexed text ${where}. Nothing was searched. This is not an absence: the page may ` +
-        'have no OCR text, or the document may not be indexed.',
-      );
-      return { results: [], strategy: 'full-scan', scanned: 0, warnings };
-    }
-    const emptyPages = chunkPages && pages ? pages.filter((p) => !chunkPages.includes(p)) : [];
-    if (emptyPages.length > 0) {
-      const list = pageList(emptyPages);
-      warnings.push(
-        `${list[0].toUpperCase()}${list.slice(1)} ${emptyPages.length === 1 ? 'has' : 'have'} no indexed ` +
-        'text, so nothing was searched there. This answer does not speak for it.',
-      );
-    }
-    const filteredAbsence =
-      `proven absent from those ${covered?.toLocaleString('en-US')} chunks only (${filterName}). ` +
-      'The other chunks were not searched';
 
     let strategy: ScanStrategy = 'fts+regex';
     let matchedResults: SearchResultRow[] = [];
@@ -1238,17 +1652,9 @@ export class ScanForPatternTool extends BaseMCPTool<
     let nextCursor: string | undefined;
 
     /**
-     * A full scan that reached the end of the table with no match is the
-     * strongest proof this tool can produce — and it was the one carrying no
-     * numbers. The uncapped `fts+regex` branch named its denominator while all
-     * three full-scan paths said only "ran a full regex scan instead" or
-     * "exhaustive over the index", so the more confident statement was the less
-     * qualified one. See task 33.
-     *
-     * All four conditions are load-bearing. `!cursor` in particular: on a later
-     * page, earlier pages may have returned matches, so a zero here is not an
-     * absence for the query. Dropping it would emit a confident absence claim
-     * for a phrase the tool had already found.
+     * State the absence that a full scan proved. `!cursor` is load-bearing: on a
+     * later page, earlier pages may have returned matches, so a zero here is not
+     * an absence for the query.
      */
     const noteFullScanAbsence = async (scan: {
       matches: unknown[];
@@ -1260,38 +1666,7 @@ export class ScanForPatternTool extends BaseMCPTool<
       if (scan.matches.length !== 0) return; // not an absence
       if (scan.truncated) return; //     time box / SCAN_MAX_ROWS cut it short
       if (scan.nextOffset !== null) return; // rows remain unscanned
-
-      const denominator = await getCorpusDenominator(context, scopeIds);
-      const read = scan.scanned.toLocaleString('en-US');
-      if (covered !== undefined && scan.scanned >= covered) {
-        const inScope = denominator?.indexedChunks?.toLocaleString('en-US');
-        warnings.push(
-          `The scan read ${read}${inScope ? ` of the ${inScope}` : ''} chunks in scope, all that the ` +
-          `filter allows, and matched nothing: ${filteredAbsence}.`,
-        );
-        return;
-      }
-      const missing = (denominator?.indexedChunks ?? 0) - scan.scanned;
-      if (missing > 0) {
-        const inScope = denominator!.indexedChunks!.toLocaleString('en-US');
-        warnings.push(
-          filterName
-            ? `The scan read ${read} of the ${inScope} chunks in scope with a filter ` +
-              `(${filterName}), and matched nothing. The other chunks were not searched.`
-            : `The scan read ${read} chunks and matched nothing, but the index holds ${inScope} ` +
-              `in scope: ${missing.toLocaleString('en-US')} chunks were not read. This is not ` +
-              'proof of absence. Run the scan again.',
-        );
-        return;
-      }
-      const clause = provenAbsenceClause(denominator);
-      // `scanned` is quoted alongside the denominator rather than instead of
-      // it: a divergence between chunks actually read and the vector store's
-      // count is itself a finding, and only visible if both numbers are shown.
-      warnings.push(
-        `The scan read all ${read} chunks in scope to the ` +
-        `end of the table and matched nothing: ${clause}.`,
-      );
+      warnings.push((await target.absence(scan.scanned)).says);
     };
 
     if (cursor?.v !== undefined && table && cursor.v !== table.version) {
@@ -1425,7 +1800,7 @@ export class ScanForPatternTool extends BaseMCPTool<
           coveredKeywordSet && !poolCapped && !willEscalate && unindexed === 0 &&
           (!filterName || covered !== undefined);
         const absenceClause = async () => (filterName
-          ? filteredAbsence
+          ? target.filteredAbsence
           : provenAbsenceClause(await getCorpusDenominator(context, scopeIds)));
 
         if (searchResults.length === 0) {
@@ -1532,10 +1907,10 @@ export class ScanForPatternTool extends BaseMCPTool<
     }
 
     // Take only the requested page
-    const { rows: limitedResults, warning: outOfScope } = keepInScope(
-      matchedResults.slice(0, limit), { caseIds: scopeIds, documentId, pages },
+    const { rows: limitedResults, dropped } = keepInScope(
+      matchedResults.slice(0, limit), target.rowScope,
     );
-    if (outOfScope) warnings.push(outOfScope);
+    if (dropped > 0) warnings.push(outOfScopeWarning(dropped));
 
     // An operator asserting a quotation should know the match crossed a printed
     // line number rather than appearing as contiguous text. Checked on the rows
@@ -1548,127 +1923,21 @@ export class ScanForPatternTool extends BaseMCPTool<
         return !strict.test(foldFor(matchesPattern(page) ? page : r.text));
       });
       if (crossed) {
-        warnings.push(
-          'At least one match on this page spans a printed transcript line number: it ' +
-          'matched with line-number tolerance, not as contiguous text. Check the line ' +
-          'break before quoting it. Pass `linePermissive: false` for strict spacing.',
-        );
+        warnings.push(CROSSED_LINE_WARNING);
       }
     }
 
-    // Per-case citation context (formatter + volume counts + docket number)
-    // for every case in scope. `caseIds` gets the same quality `caseId` does;
-    // a multi-case page formats each row with its own case's context.
-    const citationContexts = await buildCaseCitationContexts(scopeIds, context.database);
-    const fallbackContext = defaultCitationContext();
-    const contextFor = (rowCaseId?: string): CaseCitationContext =>
-      (rowCaseId ? citationContexts.get(rowCaseId) : undefined) ?? fallbackContext;
-
-    // documentId -> filingId for the returned hits, consumed by the single
-    // batched motion lookup after enrichment.
-    const docFilingIds = new Map<string, string>();
-
-    // Enrich results with document names, matches, and citations
-    const enrichedResults = await Promise.all(
-      limitedResults.map(async (result) => {
-        const document = await context.database.document.findUnique({
-          where: { id: result.metadata.documentId },
-          select: { fileName: true, filing: true, case: true, documentType: true },
-        });
-
-        // Extract the matched text. With the regex post-filter now optional,
-        // `regex` may be null (natural-language input). In that case we surface
-        // the first matching keyword instead so the UI's snippet field still
-        // shows something useful.
-        // Folding can change string length, so the match is located in folded
-        // space and then sliced out of the RAW text via the offset map. The
-        // operator must see and cite what the document actually says.
-        let matchedText = '';
-        let matchIn: 'page' | 'context' | undefined;
-        const findIn = (raw: string, re: RegExp): string | null => {
-          const { text: haystack, map } = foldEnabled
-            ? foldWithMap(raw)
-            : { text: raw, map: null as number[] | null };
-          const m = re.exec(haystack);
-          if (!m) return null;
-          const start = map ? map[m.index] : m.index;
-          const end = map ? map[m.index + m[0].length] : m.index + m[0].length;
-          return raw.slice(start, end);
-        };
-        // The page text first: a hit in the added line is not on the page, and
-        // it must not hide the real one (docs/tasks/85). The whole text comes
-        // last, for a match that runs over the end of the added line.
-        const { context: addedLine, page: pageText } = splitContextLine(result.text);
-        const locate = (patterns: RegExp[]): void => {
-          for (const [raw, where] of [
-            [pageText, 'page'], [addedLine, 'context'], [result.text, 'context'],
-          ] as const) {
-            for (const re of patterns) {
-              const hit = findIn(raw, re);
-              if (hit === null) continue;
-              matchedText = hit;
-              matchIn = where;
-              return;
-            }
-          }
-        };
-
-        if (matchRegex) locate([matchRegex]);
-        // Snippet fallback for a row the regex did not match (`mode: 'keyword'`).
-        // It searches the same folded haystack the primary path does, so it
-        // agrees with recall about spelling instead of missing a diacritic.
-        if (!matchedText && keywords.length > 0) {
-          locate(keywords.map((kw) => {
-            const folded = foldEnabled ? foldText(kw) : kw;
-            return new RegExp(`\\b${escapeLiteral(folded)}\\b`, 'i');
-          }));
-        }
-
-        // The chunk row already carries case_id; fall back to the Document's
-        // case relation for rows indexed before the column was stamped.
-        const rowCaseId: string | undefined =
-          result.metadata.caseId || (document as any)?.case?.id || caseId || undefined;
-        const caseCtx = contextFor(rowCaseId);
-        const filingId: string | undefined = (document as any)?.filing?.id;
-        if (filingId && result.metadata.documentId) {
-          docFilingIds.set(result.metadata.documentId, filingId);
-        }
-
-        const citationInput = buildRecordCitationInput(result, document, caseCtx);
-        const { filingType, volumeNumber, caseNumber } = citationInput;
-        const formatted = caseCtx.formatter.format(citationInput);
-
-        return {
-          text: result.text,
-          // `get_chunk_context` takes a chunkId and its description names this
-          // tool as a source for one. Without this field that entry path does
-          // not exist — found by calling the two tools in sequence, which no
-          // unit test does.
-          chunkId: result.chunkId,
-          document: document?.fileName || 'Unknown',
-          page: result.metadata.pageNumber,
-          match: matchedText,
-          matchIn,
-          citation: formatted.full,
-          citationShort: formatted.short,
-          filingType,
-          volumeNumber,
-          caseNumber,
-          caseId: rowCaseId,
-          // Filled by the batched motion lookup below — one query for the
-          // whole result set, never one per item.
-          motionId: undefined as string | undefined,
-          filingSlug: (document as any)?.filing?.slug || undefined,
-          // ChunkProvenance parity with query_case_knowledge (task #13
-          // phase 3c) — optional until backfilled
-          documentId: result.metadata.documentId || undefined,
-          blockType: result.metadata.blockType || undefined,
-          headingPath: result.metadata.headingPath || undefined,
-          speakers: result.metadata.speakers || undefined,
-          tableMarkdown: result.metadata.tableMarkdown || undefined,
-        };
-      }),
-    );
+    const enrichedResults = await this.enrichRows(limitedResults, context, scopeIds, (text) => {
+      const hit = locateMatch(text, matchRegex ? [matchRegex] : [], foldEnabled);
+      if (hit.match || keywords.length === 0) return hit;
+      // Snippet for a row the regex did not match (`mode: 'keyword'`): the first
+      // keyword, in the same folded text, so it agrees with recall about spelling.
+      const byKeyword = locateMatch(text, keywords.map((kw) => {
+        const folded = foldEnabled ? foldText(kw) : kw;
+        return new RegExp(`\\b${escapeLiteral(folded)}\\b`, 'i');
+      }), foldEnabled);
+      return byKeyword.match ? byKeyword : hit;
+    });
 
     const contextOnly = enrichedResults.filter((r) => r.matchIn === 'context').length;
     if (contextOnly > 0) {
@@ -1678,8 +1947,6 @@ export class ScanForPatternTool extends BaseMCPTool<
         'That line is not on the page. Do not quote these rows or count them as uses of the phrase.',
       );
     }
-
-    await attachMotionIds(context, enrichedResults, docFilingIds);
 
     context.logger.info('Pattern scan completed', {
       resultCount: enrichedResults.length,

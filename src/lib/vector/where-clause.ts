@@ -111,18 +111,19 @@ export function keepInScope<T extends {
 }>(
   rows: T[],
   scope: RowScope,
-): { rows: T[]; warning: string | null } {
+): { rows: T[]; dropped: number } {
   const inScope = rows.filter(({ metadata: m }) =>
     (scope.caseIds.length === 0 || m.caseId === undefined || scope.caseIds.includes(m.caseId)) &&
     (!scope.documentId || m.documentId === scope.documentId) &&
     (!scope.pages || scope.pages.includes(m.pageNumber ?? NaN)) &&
     ((scope.recordStatus !== 'filed' && scope.recordStatus !== 'draft') ||
       m.recordStatus === scope.recordStatus));
-  const dropped = rows.length - inScope.length;
-  return {
-    rows: inScope,
-    warning: dropped === 0 ? null :
-      `${dropped} rows were outside the scope you asked for (case, document, page or draft ` +
-      'status), and were left out. Check `whereClauses` before you rely on this answer.',
-  };
+  return { rows: inScope, dropped: rows.length - inScope.length };
+}
+
+export function outOfScopeWarning(dropped: number): string {
+  return (
+    `${dropped} rows were outside the scope you asked for (case, document, page or draft ` +
+    'status), and were left out. Check `whereClauses` before you rely on this answer.'
+  );
 }
