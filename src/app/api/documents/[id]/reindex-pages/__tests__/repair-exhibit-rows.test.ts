@@ -141,6 +141,15 @@ describe('page repair in an exhibit of a draft document', () => {
     ]);
   });
 
+  it('indexes the text of the image once when page OCR reads the same image', async () => {
+    mockParser.getOcrCandidateImage.mockImplementation(async (_f: string, n: number) => ({ buffer: photo(n).buffer, imageIndex: 0 }));
+    await repair([4]);
+    const page4 = (await rows()).filter(r => r.page === 4);
+    expect(page4.filter(r => r.text.includes('Photo 4 shows a key')).map(r => r.exhibit)).toEqual([true]);
+    // The text layer of the page stays searchable, as after a full ingest.
+    expect(page4.filter(r => !r.exhibit).map(r => r.text)).toEqual([expect.stringContaining('Copy 4')]);
+  });
+
   it('does not give other pages rows when both ends of an exhibit are repaired', async () => {
     await repair([2, 3, 6]);
     expect((await rows()).filter(r => r.exhibit).map(r => r.page)).toEqual([3, 4, 5]);

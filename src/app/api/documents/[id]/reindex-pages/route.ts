@@ -425,6 +425,7 @@ export async function POST(
       };
       let exhibitCount = 0;
       const exhibitChunks: import('@/lib/ingestion/text-chunker').Chunk[] = [];
+      const exhibitTexts = new Set<string>(); // `${pageNumber}:${text}`
       // Images that gave no text this time. Their old rows stay. The start of an
       // image name holds the filing type and the label, which can change, so
       // match on the end: _page{N}_img{M}.png
@@ -459,6 +460,7 @@ export async function POST(
               sacContext,
             );
             exhibitChunks.push(...chunks);
+            if (chunks.length > 0) exhibitTexts.add(`${exhibit.pageNumber}:${exhibit.extractedText.trim()}`);
           } else if (exhibit.ocrOutcome?.outcome !== 'skipped') {
             unreadImages.push(exhibit.imagePath.slice(exhibit.imagePath.lastIndexOf('_page')));
           }
@@ -528,7 +530,15 @@ export async function POST(
 
       // --- Chunk target pages (exclude empty pages) ---
       const nonEmptyPages = targetPages.filter(p => !emptyPages.includes(p.pageNumber));
-      const pageChunks = await textChunker.chunkPages(nonEmptyPages, id, doc.caseId, sacContext);
+      // Page OCR and the exhibit step can read the same image. Then the exhibit
+      // row has the text, and the page row gets the text layer, as after a full
+      // ingest. Under forceOcr the text layer is garbage, so the page keeps its text.
+      const inExhibitRow = (p: typeof targetPages[number]) => !forceOcr && ocrDonePages.has(p.pageNumber)
+        && exhibitTexts.has(`${p.pageNumber}:${p.text.trim()}`);
+      const pagesToChunk = nonEmptyPages
+        .map(p => (inExhibitRow(p) ? textLayer.find(l => l.pageNumber === p.pageNumber)! : p))
+        .filter(p => p.text.trim().length > 0);
+      const pageChunks = await textChunker.chunkPages(pagesToChunk, id, doc.caseId, sacContext);
       const allChunks = [...pageChunks, ...exhibitChunks];
       logger.info(`Chunking: ${nonEmptyPages.length} non-empty pages → ${pageChunks.length} page chunks, ${exhibitChunks.length} exhibit chunks`);
 
