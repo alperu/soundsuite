@@ -256,6 +256,11 @@ export interface MergePersonasBody {
   mergeIds: string[];
 }
 
+/** How many records a merge of this person changes. `filings` is a part of `records`. */
+export async function countPersonaLinks(id: string): Promise<{ records: number; filings: number }> {
+  return request(`/api/personas/${encodeURIComponent(id)}/links`);
+}
+
 export async function mergePersonas(
   keepId: string,
   mergeIds: string[],

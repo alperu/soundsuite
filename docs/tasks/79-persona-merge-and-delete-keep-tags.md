@@ -1,6 +1,6 @@
 # Persona merge and delete must follow the tags
 
-**Status:** Proposed · **Effort:** M · **Priority:** P1 · **Created:** 2026-12-24
+**Status:** Done · **Effort:** M · **Priority:** P1 · **Created:** 2026-12-24
 **Plan:** [`../PLAN-case-tags-and-persona-picker.md`](../PLAN-case-tags-and-persona-picker.md)
 **Depends on:** [71](./71-filed-by-slot-and-ref-names.md) (the full list of person tags)
 
@@ -42,12 +42,21 @@ read both shapes and lists.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | The find function. Take the tag names from the list that task 71 completes. | ☐ |
-| 2 | Merge: repoint columns and tags. Remove doubles in lists. | ☐ |
-| 3 | Merge: clear the stored display names, so the new name shows at once. | ☐ |
-| 4 | Merge screen: show how many filings will change before the user confirms. | ☐ |
-| 5 | Delete: return 409 with the count and "merge instead". | ☐ |
-| 6 | All three routes: save `@<id>` like all other code. Check for old rows first. | ☐ |
+| 1 | The find function. Take the tag names from the list that task 71 completes. | Done. `src/lib/personas/links.ts`. It also finds a link under an unknown tag name, and the old `movantRefV` copy, which holds the link as JSON text |
+| 2 | Merge: repoint columns and tags. Remove doubles in lists. | Done |
+| 3 | Merge: clear the stored display names, so the new name shows at once. | Done. It clears the name cache, `dis` in the link, and a saved `<tag>Label` |
+| 4 | Merge screen: show how many filings will change before the user confirms. | Done. `GET /api/personas/[id]/links`. "Confirm merge" stays off until the count is there |
+| 5 | Delete: return 409 with the count and "merge instead". | Done. Error `persona_in_use`; it replaces `persona_has_roles` |
+| 6 | All three routes: save `@<id>` like all other code. Check for old rows first. | Done. 0 local rows. The server is not checked, so merge also reads `@person-<id>`. `scopeRef` had the same fault on the next line (`@case-<id>`, `@motion-<id>`) and is fixed too |
+
+## Tests
+
+`src/app/api/personas/__tests__/merge-and-delete.test.ts` and
+`src/components/personas/__tests__/persona-merge-modal.test.tsx`, with a fake database.
+
+A run on a copy of the local database: delete of a used person gave 409 and changed nothing. A merge that
+failed at its last step changed nothing. A good merge changed 17 records, as counted, and no table held the
+old id. No Clerk's Record or Reporter's Record column changed but the reporter link.
 
 ## Risks
 

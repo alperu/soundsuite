@@ -1,13 +1,15 @@
 /**
  * POST /api/personas/merge — merge `mergeIds` into `keepId`.
  *
- * Reassigns every PersonRole binding to `keepId`, unions intrinsic markers,
- * then deletes the merged Person rows. Wrapped in a transaction so a partial
- * failure rolls back.
+ * Points every column and tag that holds a merged person at `keepId`, unions
+ * intrinsic markers, then deletes the merged Person rows. One transaction, so
+ * a failure changes nothing.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db/prisma'
+import { invalidateLabelCache } from '@/lib/haystack/refs'
+import { movePersonLinks } from '@/lib/personas/links'
 
 export const dynamic = 'force-dynamic'
 
@@ -44,23 +46,7 @@ export async function POST(req: NextRequest) {
       }
       keeperTags.person = true
 
-      // Reassign PersonRole bindings + denormalised Motion FKs.
-      const rolesUpdated = await tx.personRole.updateMany({
-        where: { personId: { in: mergeIds } },
-        data: { personId: keepId },
-      })
-      await tx.motion.updateMany({
-        where: { judgeId: { in: mergeIds } },
-        data: { judgeId: keepId },
-      })
-      await tx.motion.updateMany({
-        where: { movantId: { in: mergeIds } },
-        data: { movantId: keepId },
-      })
-      await tx.motion.updateMany({
-        where: { respondentId: { in: mergeIds } },
-        data: { respondentId: keepId },
-      })
+      const moved = await movePersonLinks(tx, mergeIds, keepId)
 
       // Update keeper with union tags + fill missing scalar fields.
       const patch: Record<string, unknown> = { tags: keeperTags as Prisma.InputJsonValue }
@@ -77,10 +63,12 @@ export async function POST(req: NextRequest) {
       const deleted = await tx.person.deleteMany({ where: { id: { in: mergeIds } } })
       return {
         kept: keepId,
-        rolesReassigned: rolesUpdated.count,
+        rolesReassigned: moved.roles,
+        recordsChanged: moved.records,
         personsDeleted: deleted.count,
       }
-    })
+    }, { timeout: 60_000 }) // it reads every filing; the default is 5 s
+    invalidateLabelCache([keepId, ...mergeIds])
 
     return NextResponse.json(result)
   } catch (e) {

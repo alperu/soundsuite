@@ -96,8 +96,8 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     }
     const tagBag: Record<string, unknown> = {
       personRole: true,
-      personRef: `@person-${id}`,
-      scopeRef: scopeKind === 'motion' ? `@motion-${scopeId}` : `@case-${scopeId}`,
+      personRef: `@${id}`,
+      scopeRef: `@${scopeId}`,
     }
     for (const k of ALLOWED_CONTEXTUAL) {
       if (contextualTags[k]) tagBag[k] = true

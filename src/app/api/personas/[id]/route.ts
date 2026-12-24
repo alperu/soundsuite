@@ -1,13 +1,14 @@
 /**
  * GET / PUT / DELETE /api/personas/[id]
  *
- * DELETE is intentionally a 405 in v1 — use `/api/personas/merge` to combine
- * dupes. We return 409 if there are any PersonRole bindings, just to make the
- * UI aware.
+ * DELETE returns 409 with a count while any column or tag holds the person.
+ * Use `/api/personas/merge` to combine two people.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db/prisma'
+import { invalidateLabelCache } from '@/lib/haystack/refs'
+import { countPersonLinks } from '@/lib/personas/links'
 
 export const dynamic = 'force-dynamic'
 
@@ -158,19 +159,25 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
       { status: 404 },
     )
   }
-  const roleCount = await prisma.personRole.count({ where: { personId: id } })
-  if (roleCount > 0) {
-    return NextResponse.json(
-      {
-        error: 'persona_has_roles',
-        message: `Persona has ${roleCount} role binding(s); merge instead`,
-        roleCount,
-      },
-      { status: 409 },
-    )
-  }
   try {
-    await prisma.person.delete({ where: { id } })
+    // Count and delete in one transaction, so no link can appear in between.
+    const { count, roleCount } = await prisma.$transaction(async (tx) => {
+      const { records } = await countPersonLinks(tx, [id])
+      if (records === 0) await tx.person.delete({ where: { id } })
+      return { count: records, roleCount: records && (await tx.personRole.count({ where: { personId: id } })) }
+    }, { timeout: 60_000 })
+    if (count > 0) {
+      return NextResponse.json(
+        {
+          error: 'persona_in_use',
+          message: `${count} record${count === 1 ? ' uses' : 's use'} this persona; merge instead`,
+          count,
+          roleCount,
+        },
+        { status: 409 },
+      )
+    }
+    invalidateLabelCache([id])
     return NextResponse.json({ ok: true })
   } catch (e) {
     return NextResponse.json(

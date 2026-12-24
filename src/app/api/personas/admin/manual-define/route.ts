@@ -180,9 +180,8 @@ export async function POST(req: NextRequest) {
         if (pr && (pr.scopeKind === 'motion' || pr.scopeKind === 'case') && pr.scopeId) {
           const tagBag: Record<string, unknown> = {
             personRole: true,
-            personRef: `@person-${personId}`,
-            scopeRef:
-              pr.scopeKind === 'motion' ? `@motion-${pr.scopeId}` : `@case-${pr.scopeId}`,
+            personRef: `@${personId}`,
+            scopeRef: `@${pr.scopeId}`,
           }
           for (const k of ALLOWED_CONTEXTUAL) {
             if (pr.contextualTags?.[k]) tagBag[k] = true
