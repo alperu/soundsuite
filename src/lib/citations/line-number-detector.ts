@@ -88,11 +88,15 @@ export function detectLineNumbers(text: string): LineRange {
  * `detectLineNumbers` for a chunk whose page is known. A lone number equal to
  * the page number is the printed page number, not a line, so it gives no range.
  * A wrong line in a citation is worse than no line.
+ *
+ * A page number is printed once. When the number starts two lines, one of them
+ * is a real transcript line (line 1 of page 1), and the range stays.
  */
 export function detectTranscriptLines(text: string, pageNumber: number): LineRange {
   const range = detectLineNumbers(text);
-  const isPageNumber = range.startLine === range.endLine && range.startLine === pageNumber;
-  return isPageNumber ? {} : range;
+  if (range.startLine !== pageNumber || range.endLine !== pageNumber) return range;
+  const starts = text.match(new RegExp(`^[ \\t]*${pageNumber}(?:[ \\t]{2,}|[ \\t]*$)`, 'gm'));
+  return starts?.length === 1 ? {} : range;
 }
 
 /**

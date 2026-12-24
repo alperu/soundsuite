@@ -7,7 +7,7 @@
  * Every transcript line is SYNTHETIC (CLAUDE.md § Privacy).
  */
 
-import { detectLineNumbers } from '../line-number-detector';
+import { detectLineNumbers, detectTranscriptLines } from '../line-number-detector';
 
 describe('detectLineNumbers', () => {
   it('reads a number and two or more spaces at the start of a line', () => {
@@ -49,5 +49,35 @@ describe('detectLineNumbers', () => {
   it('returns nothing when the text has no numbers', () => {
     expect(detectLineNumbers('The witness was sworn.')).toEqual({});
     expect(detectLineNumbers('')).toEqual({});
+  });
+});
+
+describe('detectTranscriptLines', () => {
+  it('drops a lone number equal to the page number', () => {
+    expect(detectTranscriptLines('7  The witness was sworn.', 7)).toEqual({});
+    expect(detectTranscriptLines('CAUSE NO. 00-0000-XX\n7  The witness was sworn.', 7)).toEqual({});
+  });
+
+  it('keeps a lone number that is not the page number', () => {
+    expect(detectTranscriptLines('12  The witness was sworn.', 7)).toEqual({ startLine: 12, endLine: 12 });
+  });
+
+  it('keeps a range that starts or ends at the page number', () => {
+    expect(detectTranscriptLines('7  first\n8  second', 7)).toEqual({ startLine: 7, endLine: 8 });
+    expect(detectTranscriptLines('6  first\n7  second', 7)).toEqual({ startLine: 6, endLine: 7 });
+  });
+
+  it('keeps the line when the page number is printed as well', () => {
+    const one = { startLine: 1, endLine: 1 };
+    expect(detectTranscriptLines("1\nCAUSE NO. 00-0000-XX\n1  REPORTER'S RECORD", 1)).toEqual(one);
+    expect(detectTranscriptLines("1  VOLUME 2\n1  REPORTER'S RECORD", 1)).toEqual(one);
+  });
+
+  it('keeps line 1 of page 1 when a header holds all the numbers', () => {
+    expect(detectTranscriptLines('1 2 3 4 5 6 7 8 \nfirst line', 1)).toEqual({ startLine: 1, endLine: 1 });
+  });
+
+  it('returns nothing when the text has no numbers', () => {
+    expect(detectTranscriptLines('The witness was sworn.', 7)).toEqual({});
   });
 });

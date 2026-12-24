@@ -124,6 +124,8 @@ const ROWS: Array<[name: string, fixture: Fixture, short: string]> = [
   ['a line range that starts at the page number', { filingType: RR, page: 7, text: `7  ${TEXT}\n8  was signed.` }, 'RR 7:7-8'],
   // Ingest checked a stored range already, so the tools show it as it is.
   ['a stored line equal to the page number', { filingType: RR, page: 7, metadata: { startLine: 7, endLine: 7 } }, 'RR 7:7'],
+  // A page number is printed once. The second `1` here is transcript line 1.
+  ['line 1 of page 1, below the page number', { filingType: RR, page: 1, text: `CAUSE NO. 00-0000-XX\n1\n1  ${TEXT}` }, 'RR 1:1'],
   ['a lone page number is not a line', { filingType: RR, page: 7, text: `7  ${TEXT}` }, 'RR 7'],
 ];
 
