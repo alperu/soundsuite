@@ -27,6 +27,7 @@ function storeWithStubTable(onUpdate?: () => void): {
   const calls: UpdateCall[] = [];
   const store = new VectorStore({ dbPath: '/tmp/unused', tableName: 'chunks' });
   const table = {
+    checkoutLatest: jest.fn(async () => {}),
     update: jest.fn(async (args: UpdateCall) => {
       calls.push(args);
       onUpdate?.();

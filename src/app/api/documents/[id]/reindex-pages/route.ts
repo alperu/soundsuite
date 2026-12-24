@@ -4,6 +4,7 @@ import { createLogger } from '@/lib/logger';
 import { getRedis, isRedisAvailable } from '@/lib/redis';
 import { PIPELINE_STAGES } from '@/lib/pipeline-stages';
 import { lancedbPath } from '@/lib/profiles';
+import { scheduleIndexUpdate } from '@/lib/vector/index-update';
 
 const logger = createLogger('reindex-pages');
 
@@ -574,6 +575,7 @@ export async function POST(
         await vectorStore.insertChunks(embeddedChunks);
         logger.info(`Inserted ${embeddedChunks.length} new vectors`);
       }
+      scheduleIndexUpdate();
 
       // Cleanup
       await ocrEngine.terminate();

@@ -12,6 +12,7 @@
  */
 
 import * as lancedb from '@lancedb/lancedb';
+import { readKeywordIndexRows, type TableState } from './keyword-index';
 import {
   MatchQuery,
   BooleanQuery,
@@ -167,6 +168,14 @@ export function dimensionMismatchError(queryDim: number, storedDim: number): Err
   return err;
 }
 
+/** How long an old table version stays readable after a newer one replaces it. */
+const VERSION_GRACE_MS = 24 * 60 * 60 * 1000;
+/**
+ * LanceDB takes the age limit from the end of its work, not from the call, so
+ * the limit moves forward by the time the work takes. This covers that.
+ */
+const PRUNE_MARGIN_MS = 10 * 60 * 1000;
+
 /**
  * VectorStore manages document embeddings in LanceDB.
  *
@@ -185,12 +194,85 @@ export class VectorStore {
   private table: lancedb.Table | null = null;
   private storedVectorDim: number | null = null;
   private _hasFtsIndex = false;
+  private isSnapshot = false;
   private rrfReranker: rerankers.RRFReranker | null = null;
   /** k the cached rrfReranker was built with — recreate if the caller's k differs. */
   private rrfRerankerK: number | null = null;
 
   constructor(config: VectorStoreConfig) {
     this.config = config;
+  }
+
+  /**
+   * Move this handle to the newest table version. LanceDB does not do it: a
+   * held table never sees rows that another connection added, a delete through
+   * it skips them, and it fails when `optimizeIndex` has removed its version
+   * (docs/tasks/83). Costs under 1 ms.
+   */
+  private async refresh(): Promise<void> {
+    if (!this.isSnapshot) await this.table?.checkoutLatest();
+  }
+
+  /**
+   * A read-only view of the newest table version. It does not move, so an
+   * answer that needs more than one read stays correct while rows change.
+   */
+  async snapshot(): Promise<VectorStore> {
+    if (!this.db || !this.table) return this;
+    const view = new VectorStore(this.config);
+    view.db = this.db;
+    view.table = await this.db.openTable(this.config.tableName);
+    view._hasFtsIndex = this._hasFtsIndex;
+    view.isSnapshot = true;
+    return view;
+  }
+
+  async tableState(): Promise<TableState | null> {
+    if (!this.table) return null;
+    await this.refresh();
+    const rows = await readKeywordIndexRows(this.table);
+    return {
+      version: await this.table.version(),
+      indexedRows: rows?.indexed ?? null,
+      unindexedRows: rows?.unindexed ?? null,
+    };
+  }
+
+  /**
+   * Put every row in the keyword index. New rows, and rows that an update
+   * changed, stay outside it until this runs, and a keyword search loses
+   * matches in them (docs/tasks/84).
+   *
+   * LanceDB rewrites the table for this and removes old versions in the same
+   * call. By age alone it would also remove a version that was the newest one a
+   * moment ago, with its files, while a reader still uses it. So this keeps each
+   * version that was the newest at any time in the last `graceMs`.
+   *
+   * `busy`: another write came first. Nothing changed; try again later.
+   */
+  async optimizeIndex(
+    { graceMs = VERSION_GRACE_MS, marginMs = PRUNE_MARGIN_MS } = {},
+  ): Promise<'updated' | 'current' | 'busy'> {
+    const state = await this.tableState();
+    if (!this.table || !state?.unindexedRows) return 'current';
+
+    const graceStart = Date.now() - graceMs;
+    const replaced = (await this.table.listVersions())
+      .map((v) => v.timestamp.getTime())
+      .filter((t) => t <= graceStart);
+    const cleanupOlderThan = new Date(
+      replaced.length > 0 ? Math.max(...replaced) - marginMs : 0,
+    );
+    try {
+      await this.table.optimize({ cleanupOlderThan });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/commit conflict/i.test(message)) throw error;
+      logger.info('Keyword index not updated: another write came first');
+      return 'busy';
+    }
+    logger.info('Keyword index updated', { rowsAdded: state.unindexedRows });
+    return 'updated';
   }
 
   /** Whether a FTS index exists on the text column */
@@ -288,6 +370,7 @@ export class VectorStore {
       return;
     }
 
+    await this.refresh();
     await this.assertInsertDimensions(chunks);
 
     // Convert chunks to LanceDB rows (outside try so catch can reference them for table recreation)
@@ -412,6 +495,7 @@ export class VectorStore {
     }
 
     try {
+      await this.refresh();
       const limit = query.limit || 10;
 
       // Resolve FTS query: prefer explicit ftsQuery, fall back to hybridQuery
@@ -467,6 +551,8 @@ export class VectorStore {
     if (!this.table) {
       throw new Error('VectorStore not initialized. Call initialize() first.');
     }
+
+    await this.refresh();
 
     // Only select columns the table actually has — tables written before a
     // schema addition (e.g. record_status) would otherwise throw on select.
@@ -776,6 +862,7 @@ export class VectorStore {
   async findByDocument(documentId: string, limit = 60): Promise<SearchResult[]> {
     if (!this.db || !this.table) return [];
     try {
+      await this.refresh();
       const rows = await this.table
         .query()
         .where(`document_id = "${documentId}"`)
@@ -802,6 +889,7 @@ export class VectorStore {
     }
 
     try {
+      await this.refresh();
       await this.table.delete(`document_id = "${documentId}"`);
     } catch (error) {
       throw new Error(`Failed to delete chunks for document ${documentId}: ${error instanceof Error ? error.message : String(error)}`);
@@ -818,6 +906,7 @@ export class VectorStore {
     if (!this.db || !this.table) return;
 
     try {
+      await this.refresh();
       const schema = await this.table.schema();
       const hasColumn = schema.fields.some((f: { name: string }) => f.name === 'readiness_score');
       if (!hasColumn) {
@@ -848,6 +937,7 @@ export class VectorStore {
     if (!this.db || !this.table) return;
 
     try {
+      await this.refresh();
       const schema = await this.table.schema();
       const hasColumn = schema.fields.some((f: { name: string }) => f.name === 'record_status');
       if (!hasColumn) {
@@ -898,6 +988,7 @@ export class VectorStore {
       throw new Error('VectorStore not initialized — cannot re-stamp chunk case assignment');
     }
 
+    await this.refresh();
     // Chunked IN-lists, same bound as stampPageScores.
     const IN_CHUNK = 500;
     for (let i = 0; i < documentIds.length; i += IN_CHUNK) {
@@ -928,6 +1019,7 @@ export class VectorStore {
   ): Promise<void> {
     if (!this.db || !this.table || pageScores.length === 0) return;
     try {
+      await this.refresh();
       const schema = await this.table.schema();
       const hasColumn = schema.fields.some((f: { name: string }) => f.name === 'readiness_score');
       if (!hasColumn) {
@@ -980,6 +1072,7 @@ export class VectorStore {
     }
 
     try {
+      await this.refresh();
       const pageList = pageNumbers.join(', ');
       await this.table.delete(`document_id = "${documentId}" AND page_number IN (${pageList})`);
     } catch (error) {

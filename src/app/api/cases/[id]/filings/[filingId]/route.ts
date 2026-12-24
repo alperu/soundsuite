@@ -4,6 +4,7 @@ import { publishFilingEvent } from '@/lib/sse-events';
 import { FilingsCacheService } from '@/services/filings-cache';
 import { VectorStore } from '@/lib/vector/vector-store';
 import { lancedbPath } from '@/lib/profiles';
+import { scheduleIndexUpdate } from '@/lib/vector/index-update';
 
 /**
  * GET /api/cases/[id]/filings/[filingId] — get a single filing with documents
@@ -189,6 +190,7 @@ async function restampChunkCase(
       targetCaseId,
       target?.caseNumber || '',
     );
+    scheduleIndexUpdate(); // an update takes the changed rows out of the keyword index
     console.log(
       `[filing-move] chunk restamp ok for ${stamped} docs filing=${filingId} case=${targetCaseId}`,
     );

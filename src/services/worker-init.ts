@@ -54,6 +54,7 @@ async function buildProcessDocumentFn(): Promise<(documentId: string, filePath: 
   const { OCREngine } = await import('@/lib/ingestion/ocr-engine');
   const { LangChainTextChunker } = await import('@/lib/ingestion/langchain-text-chunker');
   const { VectorStore } = await import('@/lib/vector/vector-store');
+  const { scheduleIndexUpdate } = await import('@/lib/vector/index-update');
   const { IngestionPipeline } = await import('@/lib/ingestion/ingestion-pipeline');
   const { getConfig } = await import('@/lib/db/config');
 
@@ -154,7 +155,11 @@ async function buildProcessDocumentFn(): Promise<(documentId: string, filePath: 
   logger.info('IngestionPipeline created for workers');
 
   return async (documentId: string, filePath: string) => {
-    await pipeline.processDocument(documentId, filePath);
+    try {
+      await pipeline.processDocument(documentId, filePath);
+    } finally {
+      scheduleIndexUpdate();
+    }
   };
 }
 

@@ -3,6 +3,7 @@ import { prisma } from '@/lib/db/prisma';
 import { createLogger } from '@/lib/logger';
 import { extractTextFromTiptap } from '@/lib/draft/draft-text-extractor';
 import { lancedbPath } from '@/lib/profiles';
+import { scheduleIndexUpdate } from '@/lib/vector/index-update';
 
 const logger = createLogger('draft-index');
 
@@ -104,6 +105,7 @@ export async function POST(
       await vectorStore.insertChunks(embeddedChunks);
       logger.info(`Inserted ${embeddedChunks.length} vectors for draft ${id}`);
     }
+    scheduleIndexUpdate();
 
     // Cleanup
     textChunker.dispose();
