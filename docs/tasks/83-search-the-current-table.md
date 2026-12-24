@@ -46,7 +46,7 @@ In a scratch LanceDB test, a table held open did not see rows that another conne
 | 2 | Refresh the held table before each search and scan. Measure the added time. | ✅ `VectorStore.refresh()` runs before each read and write. A scan reads through `VectorStore.snapshot()`, one fixed version for the whole call. |
 | 3 | If `scanned` is lower than the count, do not say "proven". Say how many chunks were not read. | ✅ With `whereClauses`, it says how many chunks the clauses allow, and claims nothing about the others. |
 | 4 | Add the table version to the cursor. If it has changed on a later page, warn that rows may repeat or be missing. | ✅ Field `v` of the cursor. An old cursor without it still works. |
-| 5 | Only if it can be repeated: keyword pages may repeat or skip rows with equal scores. One reader saw this once (294 of 301 ids). Five review runs gave 301 of 301. | ✅ Repeated on a copy of the local store: of the first 1,000 rows, 1 to 90 were lost and as many came twice, for 5 words. Each page asks for a larger limit, and LanceDB then orders equal scores differently. The scan now sorts equal scores by chunk id: 0 lost, 0 repeats. |
+| 5 | Only if it can be repeated: keyword pages may repeat or skip rows with equal scores. One reader saw this once (294 of 301 ids). Five review runs gave 301 of 301. | ✅ Repeated on a copy of the local store: of the first 1,000 rows, 1 to 90 were lost and as many came twice, for 5 words. Each page asks for a larger limit, and LanceDB then orders equal scores differently. The scan now sorts equal scores by chunk id. The same measurement, without a regex filter, then gave 0 lost and 0 repeats. |
 
 ## Risks
 
@@ -86,7 +86,8 @@ A delete through a held table skipped rows that another connection had added. Al
 ## Still open
 
 - `mode: "keyword"` with plain text asks for only one row more than the page. Equal scores at that edge can still
-  change places.
+  change places. The same can happen with a regex that rejects most of the keyword rows, because the page then
+  reaches the end of the pool.
 - The chunk count is up to 60 seconds old. After a delete, a scan can hold back a true claim for that time.
 
 ## Out of scope

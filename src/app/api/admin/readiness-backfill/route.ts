@@ -28,6 +28,7 @@ import { READINESS_MODEL_VERSION } from '@/lib/ingestion/readiness/types';
 import type { VerificationResult } from '@/lib/ingestion/indexing-verifier';
 import { requireAdminApiAccess } from '@/lib/api/route-guard';
 import { lancedbPath } from '@/lib/profiles';
+import { scheduleIndexUpdate } from '@/lib/vector/index-update';
 
 const logger = createLogger('ReadinessBackfill');
 
@@ -327,6 +328,7 @@ export async function POST(req: NextRequest) {
     }, {});
     logger.info('Readiness backfill complete', { scored: results.length, skipped: skipped.length, bands });
 
+    scheduleIndexUpdate(); // an update takes the changed rows out of the keyword index
     return NextResponse.json({ scored: results.length, skippedCount: skipped.length, bands, results, skipped });
   } catch (err) {
     logger.error('Readiness backfill failed', { error: (err as Error).message });

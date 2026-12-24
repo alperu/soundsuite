@@ -21,6 +21,7 @@ import * as lancedb from '@lancedb/lancedb';
 import { prisma } from '@/lib/db/prisma';
 import { requireAdminApiAccess } from '@/lib/api/route-guard';
 import { lancedbPath } from '@/lib/profiles';
+import { scheduleIndexUpdate } from '@/lib/vector/index-update';
 
 const TABLE_NAME = 'chunks';
 
@@ -74,6 +75,7 @@ export async function POST(request: NextRequest) {
       summary.push({ documentId: doc.id, ...result });
     }
 
+    scheduleIndexUpdate(); // an update takes the changed rows out of the keyword index
     return NextResponse.json({ documents: summary.length, summary });
   } catch (error) {
     console.error('structure-backfill error:', error);

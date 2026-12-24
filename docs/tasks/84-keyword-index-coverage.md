@@ -44,7 +44,7 @@ Repair the index, keep it up to date, and stop claiming completeness while it is
 | # | Item | Status |
 |---|---|---|
 | 1 | **Operator, needs approval.** Read `indexStats` on the server (done 2026-12-24: 0 indexed, 46,555 not). Back up the LanceDB folder. Run `optimize()`. Read `indexStats` again. | ✅ It took 7 s. The index went from 0 to 46,555 rows, and the content hash stayed the same. A word that gave 6,481 rows then gave 28,760. |
-| 2 | Call `optimize()` after an ingest run and after a page repair. Not after each document. | ✅ `src/lib/vector/index-update.ts`. It starts 30 s after the last request, when no document waits or is in progress, and after 1 hour at the latest. A draft index and a filing move ask for it too. |
+| 2 | Call `optimize()` after an ingest run and after a page repair. Not after each document. | ✅ `src/lib/vector/index-update.ts`. It starts 30 s after the last request, when no document waits or is in progress, and after 1 hour at the latest. A draft index, a filing move and the two admin backfills ask for it too. |
 | 3 | Read `indexStats` before a keyword search, with a short cache. If any row is outside the index, do not say "proven" or "exhaustive". Warn with the number of rows. | ✅ No cache: the read takes about 1 ms. |
 | 4 | In that state, run a full scan for MCP callers. For the dashboard, warn only. Both use the same entry point, so pass a flag in the execution context. | ✅ The flag is `sessionId`, which exists: the MCP bridge sends it and the dashboard does not. In this state a full scan is also faster: 0.7 s against 1.1 s for one keyword search. |
 | 5 | Show indexed and unindexed rows in `corpus_status`. | ✅ `chunks.inKeywordIndex` and `chunks.notInKeywordIndex`. |
@@ -77,8 +77,8 @@ All rows pass now: `scan-for-pattern-current-table.test.ts`, `keyword-index-stat
   the newest at any time in the last 24 hours.
 - A write at the same moment is safe: 90 adds, updates and deletes gave 0 errors. The update may fail instead, and
   the code tries again later.
-- An update of a row takes it out of the index. `readiness-backfill` and `structure-backfill` do that and do not ask
-  for an index update. The next ingest run repairs it, and the warnings show it until then.
+- An update of a row takes it out of the index. So every route that updates rows asks for an index update.
+- If the process stops in the 30 s before an update, nothing asks again until the next write. The warnings show it.
 
 **Decision for the user:** each update rewrites the table (about 570 MB for the local store), and the old files stay
 for 24 hours. The first run also removes all older versions, 1,586 in the local store. LanceDB keeps 7 days by
