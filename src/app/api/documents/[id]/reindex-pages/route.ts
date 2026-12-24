@@ -425,13 +425,13 @@ export async function POST(
       };
       let exhibitCount = 0;
       const exhibitChunks: import('@/lib/ingestion/text-chunker').Chunk[] = [];
-      const exhibitTexts = new Set<string>(); // `${pageNumber}:${text}`
+      const exhibitTexts = new Set<string>(); // `${pageNumber}:${text}`, pages in a range only
       // Images that gave no text this time. Their old rows stay. The start of an
       // image name holds the filing type and the label, which can change, so
       // match on the end: _page{N}_img{M}.png
       const unreadImages: string[] = [];
       try {
-        const exhibits = await extractExhibitsForPages({
+        const { exhibits, rangePages } = await extractExhibitsForPages({
           filePath: doc.filePath,
           caseId: doc.caseId,
           documentId: id,
@@ -460,7 +460,7 @@ export async function POST(
               sacContext,
             );
             exhibitChunks.push(...chunks);
-            if (chunks.length > 0) exhibitTexts.add(`${exhibit.pageNumber}:${exhibit.extractedText.trim()}`);
+            if (chunks.length > 0 && rangePages.has(exhibit.pageNumber)) exhibitTexts.add(`${exhibit.pageNumber}:${exhibit.extractedText.trim()}`);
           } else if (exhibit.ocrOutcome?.outcome !== 'skipped') {
             unreadImages.push(exhibit.imagePath.slice(exhibit.imagePath.lastIndexOf('_page')));
           }
@@ -530,9 +530,11 @@ export async function POST(
 
       // --- Chunk target pages (exclude empty pages) ---
       const nonEmptyPages = targetPages.filter(p => !emptyPages.includes(p.pageNumber));
-      // Page OCR and the exhibit step can read the same image. Then the exhibit
-      // row has the text, and the page row gets the text layer, as after a full
-      // ingest. Under forceOcr the text layer is garbage, so the page keeps its text.
+      // Page OCR and the exhibit step can read the same image. A full ingest skips
+      // page OCR on a page in an exhibit or motion range when the exhibit step
+      // returned text. So there the page row gets the text layer. Other pages keep
+      // both rows, as in a full ingest. Under forceOcr the text layer is garbage,
+      // so the page keeps its text.
       const inExhibitRow = (p: typeof targetPages[number]) => !forceOcr && ocrDonePages.has(p.pageNumber)
         && exhibitTexts.has(`${p.pageNumber}:${p.text.trim()}`);
       const pagesToChunk = nonEmptyPages

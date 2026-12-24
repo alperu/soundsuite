@@ -302,7 +302,7 @@ export class ExhibitExtractor {
    * Build a set of "interesting" pages — pages within exhibit boundaries or motion sections.
    * These are pages where we expect meaningful document images.
    */
-  private buildInterestingPages(
+  buildInterestingPages(
     boundaries: ExhibitBoundary[] | undefined,
     motionSections: MotionSection[] | undefined,
   ): Set<number> {

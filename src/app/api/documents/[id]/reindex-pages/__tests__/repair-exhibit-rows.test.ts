@@ -65,9 +65,9 @@ async function rows(): Promise<Row[]> {
     .map(r => ({ page: r.page_number, exhibit: r.is_exhibit, status: r.record_status, text: r.text }))
     .sort((a, b) => a.page - b.page);
 }
-const repair = async (pages: number[]) => {
+const repair = async (pages: number[], options: { forceOcr?: boolean } = {}) => {
   const response = await POST(
-    new NextRequest('http://localhost/x', { method: 'POST', body: JSON.stringify({ pages }) }),
+    new NextRequest('http://localhost/x', { method: 'POST', body: JSON.stringify({ pages, ...options }) }),
     { params: Promise.resolve({ id: 'd' }) },
   );
   expect(response.status).toBe(200);
@@ -148,6 +148,27 @@ describe('page repair in an exhibit of a draft document', () => {
     expect(page4.filter(r => r.text.includes('Photo 4 shows a key')).map(r => r.exhibit)).toEqual([true]);
     // The text layer of the page stays searchable, as after a full ingest.
     expect(page4.filter(r => !r.exhibit).map(r => r.text)).toEqual([expect.stringContaining('Copy 4')]);
+  });
+
+  it.each([['short', 1], ['long', 12]])('writes one page row and one exhibit row with %s text under forceOcr', async (_n, times) => {
+    mockParser.getOcrCandidateImage.mockImplementation(async (_f: string, n: number) => ({ buffer: photo(n).buffer, imageIndex: 0 }));
+    mockOcr.mockResolvedValue({ text: 'A key on a table. '.repeat(times).trim(), confidence: 90 });
+    await repair([4], { forceOcr: true });
+    const page4 = (await rows()).filter(r => r.page === 4);
+    expect(page4.map(r => r.exhibit).sort()).toEqual([false, true]);
+    for (const r of page4) expect(r.text).toContain('A key on a table.');
+  });
+
+  // A full ingest runs page OCR on a scan outside every exhibit, and reads the
+  // image as an exhibit too. The page must not lose its page row in a repair.
+  it('keeps the page row of a scanned page that is in no exhibit', async () => {
+    mockParser.extractText.mockResolvedValue([1, 2, 3, 4, 5, 6].map(n => ({ ...pageOf(1), pageNumber: n })));
+    mockParser.extractTextForPages.mockImplementation(async (_f: string, pages: number[]) => pages.map(n => ({ pageNumber: n, text: '', textDensity: 0 })));
+    mockParser.getOcrCandidateImage.mockImplementation(async (_f: string, n: number) => ({ buffer: photo(n).buffer, imageIndex: 0 }));
+    await repair([4]);
+    const page4 = (await rows()).filter(r => r.page === 4);
+    expect(page4.filter(r => !r.exhibit).map(r => r.text)).toEqual([expect.stringContaining('Photo 4 shows a key')]);
+    expect(page4.filter(r => r.exhibit)).toHaveLength(1);
   });
 
   it('does not give other pages rows when both ends of an exhibit are repaired', async () => {

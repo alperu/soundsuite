@@ -270,8 +270,9 @@ exhibit text, no other page gains rows, and the new rows are marked as draft.
 - An old exhibit row stays when the repair reads no new text for its image.
 - The acceptance row passes: `reindex-pages/__tests__/repair-exhibit-rows.test.ts` runs the real route, chunker and
   vector store on synthetic pages.
-- When page OCR and the exhibit step read the same image, the text goes into the exhibit row only. The page row gets the
-  text layer, as after a full ingest.
+- On a page in an exhibit or motion range, page OCR and the exhibit step can read the same image. The text then goes into
+  the exhibit row only, and the page row gets the text layer, as after a full ingest. A scan outside every range gets the
+  text in both rows, and so does a page with `forceOcr`. A full ingest does that too.
 - A repair of a page with an image now reads the text of the whole document and its image list, for each batch. If the
   page can have an exhibit, it also decodes every image of the document. A synthetic document with 300 page-size images
   took 26 seconds. No one has timed a real record. Pages that need image OCR had this cost before.

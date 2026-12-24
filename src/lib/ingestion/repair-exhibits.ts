@@ -29,15 +29,21 @@ export interface RepairExhibitsOptions {
   ocrConcurrency?: number;
 }
 
-/** Exhibits for the pages asked for. Empty when none of them has an image. */
-export async function extractExhibitsForPages(options: RepairExhibitsOptions): Promise<ExhibitMetadata[]> {
+export interface RepairExhibits {
+  /** For the pages asked for. Empty when none of them has an image. */
+  exhibits: ExhibitMetadata[];
+  /** All pages in an exhibit or motion range. */
+  rangePages: Set<number>;
+}
+
+export async function extractExhibitsForPages(options: RepairExhibitsOptions): Promise<RepairExhibits> {
   const { filePath, caseId, documentId, requested, pdfParser, extractor } = options;
 
   const onlyPages = new Set<number>();
   for (const { pageNumber } of requested) {
     if (await pdfParser.pageHasImages(filePath, pageNumber)) onlyPages.add(pageNumber);
   }
-  if (onlyPages.size === 0) return [];
+  if (onlyPages.size === 0) return { exhibits: [], rangePages: new Set() };
 
   const pages = await loadTextLayer(options);
   const boundaries = detectExhibitBoundaries(pages);
@@ -70,7 +76,7 @@ export async function extractExhibitsForPages(options: RepairExhibitsOptions): P
     ocrConcurrency: options.ocrConcurrency,
     onlyPages,
   });
-  return exhibits;
+  return { exhibits, rangePages: extractor.buildInterestingPages(boundaries, motionSections) };
 }
 
 /**
