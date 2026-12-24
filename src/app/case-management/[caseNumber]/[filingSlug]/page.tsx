@@ -277,7 +277,7 @@ export default function FilingDetailPage() {
         isSupplemental: !!filing.isSupplemental,
         supplementalOrder: filing.supplementalOrder ?? null,
       });
-      const filingPatchP = fetch(`/api/cases/${caseId}/filings/${filing.id}`, {
+      const res = await fetch(`/api/cases/${caseId}/filings/${filing.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -287,23 +287,25 @@ export default function FilingDetailPage() {
           volumeNumber: volume,
         }),
       });
-      const tagPatchP = tagPatch
-        ? hsCommit({ id: filing.id, kind: targetEntityKind, patch: tagPatch }).then(grid => {
-            const err = hsGridHasError(grid);
-            if (err) console.warn('Edit filing: entity-tag sync failed:', err);
-            return grid;
-          }).catch(err => {
-            console.warn('Edit filing: entity-tag sync error:', err);
-            return null;
-          })
-        : Promise.resolve(null);
-      const [res] = await Promise.all([filingPatchP, tagPatchP]);
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         console.error('Edit filing failed:', err);
         return;
       }
-      const data = await res.json() as { filing: { slug?: string | null } };
+      // After the PATCH: a new type copies the tags to another row, and a save
+      // of that row at the same time could undo the copy.
+      if (tagPatch) {
+        try {
+          const err = hsGridHasError(await hsCommit({ id: filing.id, kind: targetEntityKind, patch: tagPatch }));
+          if (err) console.warn('Edit filing: entity-tag sync failed:', err);
+        } catch (err) {
+          console.warn('Edit filing: entity-tag sync error:', err);
+        }
+      }
+      const data = await res.json() as { filing: { slug?: string | null }; tagsNotCopied?: string[] };
+      if (data.tagsNotCopied) {
+        alert(`These tags did not move to the new type: ${data.tagsNotCopied.join(', ')}. They come back if you change the type back.`);
+      }
       setShowEditDialog(false);
       window.dispatchEvent(new Event('filings-changed'));
       if (data.filing?.slug && data.filing.slug !== filingSlugParam) {

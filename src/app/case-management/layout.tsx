@@ -615,7 +615,7 @@ const [copiedFilings, setCopiedFilings] = useState<Set<string>>(new Set());
         isSupplemental: editFilingSupplemental,
         supplementalOrder: suppOrder,
       });
-      const filingPatchP = fetch(`/api/cases/${activeCase.id}/filings/${editFilingId}`, {
+      const res = await fetch(`/api/cases/${activeCase.id}/filings/${editFilingId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -626,23 +626,25 @@ const [copiedFilings, setCopiedFilings] = useState<Set<string>>(new Set());
           supplementalOrder: suppOrder,
         }),
       });
-      const tagPatchP = tagPatch
-        ? hsCommit({ id: editFilingId, kind: targetEntityKind, patch: tagPatch }).then(grid => {
-            const err = hsGridHasError(grid);
-            if (err) console.warn('Edit filing: entity-tag sync failed:', err);
-            return grid;
-          }).catch(err => {
-            console.warn('Edit filing: entity-tag sync error:', err);
-            return null;
-          })
-        : Promise.resolve(null);
-      const [res] = await Promise.all([filingPatchP, tagPatchP]);
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         console.error('Edit filing failed:', err);
         return;
       }
-      const data = await res.json() as { filing: { slug?: string | null } };
+      // After the PATCH: a new type copies the tags to another row, and a save
+      // of that row at the same time could undo the copy.
+      if (tagPatch) {
+        try {
+          const err = hsGridHasError(await hsCommit({ id: editFilingId, kind: targetEntityKind, patch: tagPatch }));
+          if (err) console.warn('Edit filing: entity-tag sync failed:', err);
+        } catch (err) {
+          console.warn('Edit filing: entity-tag sync error:', err);
+        }
+      }
+      const data = await res.json() as { filing: { slug?: string | null }; tagsNotCopied?: string[] };
+      if (data.tagsNotCopied) {
+        alert(`These tags did not move to the new type: ${data.tagsNotCopied.join(', ')}. They come back if you change the type back.`);
+      }
       setShowEditFilingDialog(false);
       await loadFilings(activeCase.id);
       window.dispatchEvent(new Event('filings-changed'));

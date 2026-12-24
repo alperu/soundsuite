@@ -6,6 +6,7 @@ import { VectorStore } from '@/lib/vector/vector-store';
 import { lancedbPath } from '@/lib/profiles';
 import { dateOfDay, dayOf } from '@/lib/filings/day';
 import { writeFiledOn } from '@/lib/filings/filed-date';
+import { keepTagsOnTypeChange } from '@/lib/filings/keep-tags';
 
 /**
  * GET /api/cases/[id]/filings/[filingId] — get a single filing with documents
@@ -87,15 +88,20 @@ export async function DELETE(
     );
   }
 }
-/** Update the Filing row. A new filed date also goes to `filedOn` on the entity row. */
+/**
+ * Update the Filing row. A new type takes the tags along. A new filed date also
+ * goes to `filedOn` on the entity row.
+ */
 async function updateFilingRow(
   tx: any,
   filingId: string,
+  oldType: string,
   updateData: Record<string, unknown>,
 ) {
   const filing = await tx.filing.update({ where: { id: filingId }, data: updateData });
+  const tagsNotCopied = await keepTagsOnTypeChange(tx, filing, oldType);
   if ('filingDate' in updateData) await writeFiledOn(tx, filing, dayOf(updateData.filingDate));
-  return filing;
+  return { filing, tagsNotCopied };
 }
 
 /**
@@ -118,11 +124,12 @@ async function updateFilingRow(
  */
 async function moveFilingToCase(
   filingId: string,
+  oldType: string,
   targetCaseId: string,
   updateData: Record<string, unknown>,
 ) {
   return prisma.$transaction(async (tx) => {
-    const filing = await updateFilingRow(tx, filingId, updateData);
+    const { filing, tagsNotCopied } = await updateFilingRow(tx, filingId, oldType, updateData);
 
     // Entity rows adopt `entity.id === Filing.id`. Motion is matched on its
     // `filingId` FK too: a shadow Motion materialized for an attachment-kind
@@ -160,7 +167,7 @@ async function moveFilingToCase(
     });
     await tx.document.updateMany({ where: { filingId }, data: { caseId: targetCaseId } });
 
-    return { filing, documentIds: indexed.map((d) => d.id) };
+    return { filing, tagsNotCopied, documentIds: indexed.map((d) => d.id) };
   });
 }
 
@@ -299,17 +306,21 @@ export async function PATCH(
     }
 
     let updated;
+    let tagsNotCopied: string[];
     let chunkRestamp: 'ok' | 'failed' | 'skipped' | undefined;
     if (targetCaseId) {
-      const move = await moveFilingToCase(filingId, targetCaseId, updateData);
+      const move = await moveFilingToCase(filingId, filing.filingType, targetCaseId, updateData);
       updated = move.filing;
+      tagsNotCopied = move.tagsNotCopied;
       // Awaited so the response can state what actually happened. It never
       // throws and never undoes the move — a vector-store outage downgrades
       // the result to 'failed' and leaves a greppable log line, rather than
       // failing a request whose SQL half is already durable.
       chunkRestamp = await restampChunkCase(move.documentIds, targetCaseId, filingId);
     } else {
-      updated = await prisma.$transaction((tx) => updateFilingRow(tx, filingId, updateData));
+      ({ filing: updated, tagsNotCopied } = await prisma.$transaction((tx) =>
+        updateFilingRow(tx, filingId, filing.filingType, updateData),
+      ));
     }
 
     // Invalidate Redis cache — both sides of a move, or the filing lingers in
@@ -346,6 +357,9 @@ export async function PATCH(
       // chunks to carry. 'failed' = the move stands but the vector store still
       // has the old case on those chunks; see the logged document ids.
       chunkRestamp,
+      // After a change of type: the tags that the new type lacks, or that already
+      // had another value there.
+      tagsNotCopied: tagsNotCopied.length ? tagsNotCopied : undefined,
     });
   } catch (error) {
     return NextResponse.json(

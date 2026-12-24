@@ -125,10 +125,12 @@ export const KIND_TO_ATTACHMENT_KIND: Record<string, string> = PER_FILING_TYPE_K
 export async function ensureMotionAttachmentForFiling(
   filingId: string,
   attachmentKind: string,
+  opts: { client?: any } = {},
 ): Promise<any | null> {
-  const existing = await (prisma as any).motionAttachment.findUnique({ where: { id: filingId } })
+  const db = opts.client ?? (prisma as any)
+  const existing = await db.motionAttachment.findUnique({ where: { id: filingId } })
   if (existing) return existing
-  const filing = await (prisma as any).filing.findUnique({ where: { id: filingId } })
+  const filing = await db.filing.findUnique({ where: { id: filingId } })
   if (!filing) return null
 
   // Auto-link the Filing's primary indexed Document into documentId so the
@@ -136,37 +138,41 @@ export async function ensureMotionAttachmentForFiling(
   // (Task #3). Typical filings have exactly one PDF; we pick the oldest by
   // createdAt to be deterministic. Read before the transaction opens — it
   // writes nothing, and holding a write transaction across it buys nothing.
-  const primaryDoc = await (prisma as any).document.findFirst({
+  const primaryDoc = await db.document.findFirst({
     where: { filingId },
     orderBy: { createdAt: 'asc' },
     select: { id: true },
   })
 
-  try {
-    return await (prisma as any).$transaction(async (tx: any) => {
-      // Ensure a parent Motion row exists for the FK — inside the transaction,
-      // so it rolls back with the attachment if the attachment cannot be made.
-      const motion = await ensureMotionForFiling(filingId, { anyFilingType: true, client: tx })
-      if (!motion) return null
+  const create = async (tx: any) => {
+    // Ensure a parent Motion row exists for the FK — inside the transaction,
+    // so it rolls back with the attachment if the attachment cannot be made.
+    const motion = await ensureMotionForFiling(filingId, { anyFilingType: true, client: tx })
+    if (!motion) return null
 
-      return await tx.motionAttachment.create({
-        data: {
-          id: filingId,
-          motionId: motion.id,
-          caseId: filing.caseId,
-          attachmentKind,
-          revisionSeq: filing.supplementalOrder ?? 1,
-          documentId: primaryDoc?.id ?? null,
-          // Seed XETO markers so the row passes any future validator hooks. The
-          // `attachment` umbrella marker plus the specific kind marker mirror
-          // what the tag-spec entries for each kind define.
-          tags: {
-            attachment: { _kind: 'marker' },
-            [attachmentKind]: { _kind: 'marker' },
-          } as any,
-        },
-      })
+    return await tx.motionAttachment.create({
+      data: {
+        id: filingId,
+        motionId: motion.id,
+        caseId: filing.caseId,
+        attachmentKind,
+        revisionSeq: filing.supplementalOrder ?? 1,
+        documentId: primaryDoc?.id ?? null,
+        // Seed XETO markers so the row passes any future validator hooks. The
+        // `attachment` umbrella marker plus the specific kind marker mirror
+        // what the tag-spec entries for each kind define.
+        tags: {
+          attachment: { _kind: 'marker' },
+          [attachmentKind]: { _kind: 'marker' },
+        } as any,
+      },
     })
+  }
+  // In the caller's transaction, a failure is the caller's to handle.
+  if (opts.client) return create(opts.client)
+
+  try {
+    return await (prisma as any).$transaction(create)
   } catch (e: any) {
     // The transaction has rolled back by now, so this read sees committed state
     // only: a concurrent request that won the race, or nothing at all. Same
@@ -198,13 +204,17 @@ export async function ensureMotionAttachmentForFiling(
  * so the filingType check is redundant noise that would prevent legitimate
  * reads if a Filing's `filingType` string didn't pass a regex.
  */
-export async function ensureReportersRecordForFiling(filingId: string): Promise<any | null> {
-  const existing = await (prisma as any).reportersRecord.findUnique({ where: { id: filingId } })
+export async function ensureReportersRecordForFiling(
+  filingId: string,
+  opts: { client?: any } = {},
+): Promise<any | null> {
+  const db = opts.client ?? (prisma as any)
+  const existing = await db.reportersRecord.findUnique({ where: { id: filingId } })
   if (existing) return existing
-  const filing = await (prisma as any).filing.findUnique({ where: { id: filingId } })
+  const filing = await db.filing.findUnique({ where: { id: filingId } })
   if (!filing) return null
   try {
-    return await (prisma as any).reportersRecord.create({
+    return await db.reportersRecord.create({
       data: {
         id: filing.id,
         caseId: filing.caseId,
@@ -212,7 +222,8 @@ export async function ensureReportersRecordForFiling(filingId: string): Promise<
       },
     })
   } catch (e: any) {
-    const row = await (prisma as any).reportersRecord.findUnique({ where: { id: filingId } })
+    if (opts.client) throw e // see `ensureMotionForFiling`
+    const row = await db.reportersRecord.findUnique({ where: { id: filingId } })
     if (row) return row
     throw e
   }
@@ -223,13 +234,17 @@ export async function ensureReportersRecordForFiling(filingId: string): Promise<
  * Twin of `ensureReportersRecordForFiling`. Same id-mirroring convention
  * and idempotency.
  */
-export async function ensureClerksRecordForFiling(filingId: string): Promise<any | null> {
-  const existing = await (prisma as any).clerksRecord.findUnique({ where: { id: filingId } })
+export async function ensureClerksRecordForFiling(
+  filingId: string,
+  opts: { client?: any } = {},
+): Promise<any | null> {
+  const db = opts.client ?? (prisma as any)
+  const existing = await db.clerksRecord.findUnique({ where: { id: filingId } })
   if (existing) return existing
-  const filing = await (prisma as any).filing.findUnique({ where: { id: filingId } })
+  const filing = await db.filing.findUnique({ where: { id: filingId } })
   if (!filing) return null
   try {
-    return await (prisma as any).clerksRecord.create({
+    return await db.clerksRecord.create({
       data: {
         id: filing.id,
         caseId: filing.caseId,
@@ -237,7 +252,8 @@ export async function ensureClerksRecordForFiling(filingId: string): Promise<any
       },
     })
   } catch (e: any) {
-    const row = await (prisma as any).clerksRecord.findUnique({ where: { id: filingId } })
+    if (opts.client) throw e // see `ensureMotionForFiling`
+    const row = await db.clerksRecord.findUnique({ where: { id: filingId } })
     if (row) return row
     throw e
   }
