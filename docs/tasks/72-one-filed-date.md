@@ -1,6 +1,6 @@
 # One filed date, and no proposal for a date that is already right
 
-**Status:** Proposed · **Effort:** S–M · **Priority:** P0 · **Created:** 2026-12-24
+**Status:** Done 2026-12-24; the server count is open · **Effort:** S–M · **Priority:** P0 · **Created:** 2026-12-24
 **Plan:** [`../PLAN-case-tags-and-persona-picker.md`](../PLAN-case-tags-and-persona-picker.md)
 **Depends on:** nothing. **Must ship before** [task 73](./73-add-form-filed-by-and-filed-on.md).
 
@@ -46,32 +46,34 @@ field from the model's list as well.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Add one helper that writes both values, as a day without a time. Call it from `commitEntity`. | ☐ |
-| 2 | Sync only when the saved row is the filing's own type. Each attachment also has a hidden Motion row with the same id (`src/lib/haystack/ensure-filing.ts:147-154`). A save on that row must not change the date. | ☐ |
-| 3 | Use the helper in the filing POST and PATCH routes when they get `filingDate`. | ☐ |
-| 4 | In tag-fill, stop using `filingDate` as proof when the tag is set. Use it only when the tag is empty, and call it "medium". | ☐ |
-| 5 | Move the "remove from the model's list" line out of the "not equal" branch, for `filedOn` and `signedOn`. | ☐ |
-| 6 | Compare dates by day, whatever their shape. | ☐ |
-| 7 | Compare a proposed person by the id of the matched person, for the model's proposals and the clerk rule. | ☐ |
-| 8 | Correct two comments that say `filingDate` is empty everywhere (`connectivity.ts:103`, `scope-graph-data.ts:132`). | ☐ |
+| 1 | Add one helper that writes both values, as a day without a time. Call it from `commitEntity`. | ✅ `src/lib/filings/filed-date.ts`, with the day rules in `src/lib/filings/day.ts` |
+| 2 | Sync only when the saved row is the filing's own type. Each attachment also has a hidden Motion row with the same id (`src/lib/haystack/ensure-filing.ts:147-154`). A save on that row must not change the date. | ✅ |
+| 3 | Use the helper in the filing POST and PATCH routes when they get `filingDate`. | ✅ PATCH also writes `filedOn` on the row. POST writes the day only, because no row exists yet. Both answer 400 for text that is not a date |
+| 4 | In tag-fill, stop using `filingDate` as proof when the tag is set. Use it only when the tag is empty, and call it "medium". | ✅ |
+| 5 | Move the "remove from the model's list" line out of the "not equal" branch, for `filedOn` and `signedOn`. | ✅ |
+| 6 | Compare dates by day, whatever their shape. | ✅ |
+| 7 | Compare a proposed person by the id of the matched person, for the model's proposals and the clerk rule. | ✅ The stored value is now read from the tag first, then the column, as the panel does |
+| 8 | Correct two comments that say `filingDate` is empty everywhere (`connectivity.ts:103`, `scope-graph-data.ts:132`). | ✅ |
 
 ## Risks
 
 - **Do not rewrite old rows here.** First count, read-only, how many rows disagree on the server. The
-  user then decides.
-- **Time zones.** Store and compare the day only, or a date can move by one.
+  user then decides. Local count: 20 filings hold both values and none disagree. 14 hold only the column. The
+  server count is still open.
+- **Time zones.** Store and compare the day only, or a date can move by one. The filing page and the search
+  picker now show the stored day.
 
 ## Acceptance
 
-| Check | Expected | Today |
+| Check | Expected | Now |
 |---|---|---|
-| Save `filedOn` = 2020-01-02 on an invented motion, notice, Clerk's Record and Reporter's Record | The tag or column, `filingDate` and the scope graph all show 2020-01-02 | Fails |
-| Correct the tag, then run the date rule | The old date is not proposed | Fails |
-| Rule finds the stored date | No proposal, and `filedOn` is not sent to the model | Fails |
-| Stored `Date` against the same day as text | Equal | Fails |
-| Stored judge equals the matched person | No proposal | Fails |
+| Save `filedOn` = 2020-01-02 on an invented motion, notice, Clerk's Record and Reporter's Record | The tag or column, `filingDate` and the scope graph all show 2020-01-02 | Passes; was a failure |
+| Correct the tag, then run the date rule | The old date is not proposed | Passes; was a failure |
+| Rule finds the stored date | No proposal, and `filedOn` is not sent to the model | Passes; was a failure |
+| Stored `Date` against the same day as text | Equal | Passes; was a failure |
+| Stored judge equals the matched person | No proposal | Passes; was a failure |
 
-Mock the model in all tests. No test file covers this route today.
+Tests: `commit-filed-on.test.ts`, `dry-run.test.ts`, `values-equal.test.ts`, `day.test.ts`. The model is a fake.
 
 ## Out of scope
 

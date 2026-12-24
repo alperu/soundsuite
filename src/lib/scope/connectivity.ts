@@ -100,7 +100,8 @@ export interface AttachmentRowLike {
 
 /**
  * The `filedOn` tag, normalised to ISO — the read-path fallback for a Filing
- * whose `filingDate` column is null (which today is every row).
+ * whose `filingDate` column is empty. A save writes both, but old rows can
+ * hold only one.
  *
  * Defensive by design: the tag is authored through the tag panel, so it can be
  * a bare string or a Hayson-wrapped value, and it can be nonsense. Anything

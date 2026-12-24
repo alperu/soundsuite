@@ -14,6 +14,9 @@ import { errGrid } from '@/lib/legal/hayson'
 import { prisma } from '@/lib/db/prisma'
 import { PER_FILING_TYPE_KINDS } from '@/lib/filings/classify-entity-kind'
 import { enforceFileRefSync } from '@/lib/tag-fill/fileref-sync'
+import { dateOfDay, dayOf } from '@/lib/filings/day'
+import { ownModelForFiling, writeFilingDate } from '@/lib/filings/filed-date'
+import { FilingsCacheService } from '@/services/filings-cache'
 import {
   invalidateLabelCache,
   collectRefIdsFromPatch,
@@ -188,6 +191,29 @@ export function splitPatch(
   return { columnPatch, tagPatch }
 }
 
+/** The models whose row can share a Filing's id, and so its filed date. */
+const FILING_ROW_MODELS = new Set(['motion', 'motionAttachment', 'clerksRecord', 'reportersRecord'])
+
+/**
+ * The filed day a patch sets, or null when it clears it. Undefined when the
+ * patch does not touch it, or holds text that is not a date. Rewrites the value
+ * in the split patch as a day without a time.
+ */
+function filedDayFromPatch(
+  model: string,
+  patch: Record<string, unknown>,
+  columnPatch: Record<string, unknown>,
+  tagPatch: Record<string, unknown>,
+): string | null | undefined {
+  if (!FILING_ROW_MODELS.has(model) || !('filedOn' in patch)) return undefined
+  const raw = patch.filedOn
+  const day = raw == null || raw === '' ? null : dayOf(raw)
+  if (day === null && raw != null && raw !== '') return undefined
+  if ('filedOn' in columnPatch) columnPatch.filedOn = dateOfDay(day)
+  else tagPatch.filedOn = day
+  return day
+}
+
 /**
  * Strip column-level fields from a patch, returning only the tag fields.
  */
@@ -330,6 +356,7 @@ export async function commitEntity(input: {
 
   const { columnPatch, tagPatch } = splitPatch(model, patch)
   enforceFileRefSync(model, columnPatch, tagPatch)
+  const filedDay = filedDayFromPatch(model, patch, columnPatch, tagPatch)
 
   // ─── CREATE ─────────────────────────────────────────────────────────────
   if (!id) {
@@ -437,7 +464,21 @@ export async function commitEntity(input: {
       }
     }
 
-    const updated = await client.update({ where: { id }, data })
+    // The filed date also lives in `Filing.filingDate`. Write both or neither,
+    // and only from the filing's own row, never from a hidden Motion row.
+    const filing =
+      filedDay === undefined
+        ? null
+        : await (prisma as any).filing.findUnique({ where: { id }, select: { caseId: true, filingType: true } })
+    const setsFilingDate = filing != null && ownModelForFiling(filing.filingType) === model
+    const updated = setsFilingDate
+      ? await (prisma as any).$transaction(async (tx: any) => {
+          const row = await tx[model].update({ where: { id }, data })
+          await writeFilingDate(tx, id as string, filedDay as string | null)
+          return row
+        })
+      : await client.update({ where: { id }, data })
+    if (setsFilingDate) await new FilingsCacheService().invalidateCaseFilings(filing.caseId)
     if (kind === 'case') await applyCaseSideEffects(existing, updated)
     // Bust label-cache for any ref id the patch touched. The read-side LRU
     // ages at 60s, but if a previously-empty Person row was just attached

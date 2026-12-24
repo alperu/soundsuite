@@ -4,6 +4,7 @@ import { getConfig } from '@/lib/db/config';
 import { VectorStore } from '@/lib/vector/vector-store';
 import { commitEntity } from '@/app/api/haystack/[op]/route';
 import { lancedbPath } from '@/lib/profiles';
+import { dayOf } from '@/lib/filings/day';
 import {
   loadFilingTargets,
   loadChunks,
@@ -480,34 +481,31 @@ export async function POST(
  */
 /**
  * Deterministic `filedOn` detection — runs before the LLM. Two sources:
- *   1. Parent Filing.filingDate (Prisma column) — authoritative when set.
+ *   1. Parent Filing.filingDate (Prisma column) — only when the tag is empty.
  *   2. File-stamp regex against the first few chunks (clerk's office filing
  *      stamps follow a small set of formats: "FILED <date>", "Filed for
  *      Record on <date>", Texas District-Clerk stamps, etc.).
  *
- * Returns null when no source produces a date. The chunk-regex path returns
- * a `medium` confidence; the DB path returns `high` since it's already
- * authoritative on the Filing record.
+ * Returns null when no source produces a date. Both are `medium`: neither
+ * proves the date.
  */
 async function detectFiledOnDeterministic(
   target: ResolvedFilingTarget,
   chunks: ChunkExcerpt[],
-): Promise<{ iso: string; source: string; confidence: 'high' | 'medium' } | null> {
-  // 1. DB fallback — Filing.filingDate is the canonical value if set.
-  try {
-    const filing = await (prisma as any).filing.findUnique({
-      where: { id: target.filingId },
-      select: { filingDate: true },
-    });
-    if (filing?.filingDate) {
-      const iso =
-        filing.filingDate instanceof Date
-          ? filing.filingDate.toISOString().slice(0, 10)
-          : String(filing.filingDate).slice(0, 10);
-      return { iso, source: `Filing.filingDate=${iso}`, confidence: 'high' };
+): Promise<{ iso: string; source: string; confidence: 'medium' } | null> {
+  // 1. Filing.filingDate, only when the tag is empty. A set tag is newer than
+  //    an old column, and the column can be a copy of an old tag.
+  if (readCurrentValue(target.row, 'filedOn') == null) {
+    try {
+      const filing = await (prisma as any).filing.findUnique({
+        where: { id: target.filingId },
+        select: { filingDate: true },
+      });
+      const iso = dayOf(filing?.filingDate);
+      if (iso) return { iso, source: `Filing.filingDate=${iso}`, confidence: 'medium' };
+    } catch {
+      /* best-effort — fall through to regex */
     }
-  } catch {
-    /* best-effort — fall through to regex */
   }
 
   // 2. Regex over the FULL document. e-Filing systems often put the actual
@@ -640,9 +638,8 @@ async function suggestForFiling(args: {
   // ─── Deterministic `filedOn` ─────────────────────────────────────────────
   // The LLM is unreliable for date stamps — they're tiny, often in headers,
   // and the model loses them under longer chunks. Run a regex pass against
-  // the first few chunks AND check the parent Filing.filingDate column. If
-  // we get a date, emit the suggestion now and drop filedOn from the AI
-  // list so the LLM doesn't waste tokens on it.
+  // the first few chunks. If we get a date, drop filedOn from the AI list so
+  // the LLM doesn't waste tokens on it, and propose it when it differs.
   if (aiFields.includes('filedOn')) {
     const detected = await detectFiledOnDeterministic(target, chunks);
     if (detected) {
@@ -659,8 +656,9 @@ async function suggestForFiling(args: {
           sourceExcerpt: detected.source,
           confidence: detected.confidence,
         });
-        aiFields = aiFields.filter((f) => f !== 'filedOn');
       }
+      // Found, so the model has nothing to add, even when nothing changes.
+      aiFields = aiFields.filter((f) => f !== 'filedOn');
     }
   }
 
@@ -681,8 +679,8 @@ async function suggestForFiling(args: {
           sourceExcerpt: detected.source,
           confidence: detected.confidence,
         });
-        aiFields = aiFields.filter((f) => f !== 'signedOn');
       }
+      aiFields = aiFields.filter((f) => f !== 'signedOn');
     }
   }
 
@@ -694,17 +692,19 @@ async function suggestForFiling(args: {
       const existingMatch = await findExistingPersonMatch(detected.name, 'courtClerk');
       // Bump to high if there's an exact match (score >= 100)
       const confidence = (existingMatch?.score ?? 0) >= 100 ? 'high' : detected.confidence;
-      out.push({
-        filingId: target.filingId,
-        filingTitle: target.filingTitle,
-        field: 'clerkRef',
-        currentValue: current ?? null,
-        proposedValue: null,
-        proposedDisplay: detected.name,
-        personSeed: { name: detected.name, marker: 'courtClerk', existingMatch },
-        sourceExcerpt: detected.source,
-        confidence,
-      });
+      if (!valuesEqual(current, existingMatch?.id)) {
+        out.push({
+          filingId: target.filingId,
+          filingTitle: target.filingTitle,
+          field: 'clerkRef',
+          currentValue: current ?? null,
+          proposedValue: null,
+          proposedDisplay: detected.name,
+          personSeed: { name: detected.name, marker: 'courtClerk', existingMatch },
+          sourceExcerpt: detected.source,
+          confidence,
+        });
+      }
       aiFields = aiFields.filter((f) => f !== 'clerkRef');
     }
   }
@@ -741,11 +741,10 @@ async function suggestForFiling(args: {
     }
 
     // For ref fields with a deferred personSeed, proposedValue is intentionally
-    // null at suggest-time (Person upsert happens at apply-time). Skipping via
-    // valuesEqual(null, null)=true would drop every person-ref proposal — and,
-    // on the apply re-run, would silently filter out accepted rows so they
-    // never reach the commit loop.
-    if (!proposal.personSeed && valuesEqual(proposal.proposedValue, proposal.currentValue)) {
+    // null at suggest-time (Person upsert happens at apply-time). Compare the
+    // person it would match; a name with no match is a new person, so it differs.
+    const found = proposal.personSeed ? proposal.personSeed.existingMatch?.id : proposal.proposedValue;
+    if (found != null && valuesEqual(found, proposal.currentValue)) {
       console.log(`[tag-fill] filing=${target.filingId} field=${field} → skipped (current==proposed: ${JSON.stringify(proposal.currentValue)})`);
       continue;
     }

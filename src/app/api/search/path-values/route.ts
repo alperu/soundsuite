@@ -22,6 +22,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db/prisma';
+import { dayOf } from '@/lib/filings/day';
 
 // — Allowlists (kept in sync with boolean-to-fts.ts) —
 const CASE_ATTRS: Record<string, string> = {
@@ -152,7 +153,7 @@ export async function GET(request: NextRequest) {
         const id = r.id as string;
         const title = (r.title as string) ?? '';
         const ftype = (r.filingType as string | null) ?? '';
-        const date = r.filingDate ? String(r.filingDate).slice(0, 10) : '';
+        const date = dayOf(r.filingDate) ?? '';
         return {
           value: `@${id}`,
           label: title || ftype || id,

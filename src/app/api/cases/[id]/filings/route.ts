@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db/prisma';
 import { FilingsCacheService } from '@/services/filings-cache';
+import { dateOfDay, dayOf } from '@/lib/filings/day';
 import { publishFilingEvent } from '@/lib/sse-events';
 
 const filingsCache = new FilingsCacheService();
@@ -82,6 +83,10 @@ export async function POST(
         { status: 400 }
       );
     }
+    const filedDay = dayOf(filingDate);
+    if (filingDate && !filedDay) {
+      return NextResponse.json({ error: 'filingDate is not a date' }, { status: 400 });
+    }
 
     const caseRecord = await prisma.case.findUnique({ where: { id } });
     if (!caseRecord) {
@@ -110,7 +115,7 @@ export async function POST(
         filingType,
         title,
         slug,
-        filingDate: filingDate ? new Date(filingDate) : null,
+        filingDate: dateOfDay(filedDay),
         description: description || null,
         volumeNumber: typeof volumeNumber === 'number' ? volumeNumber : null,
         isSupplemental: isSupplemental === true,

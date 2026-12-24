@@ -4,6 +4,8 @@ import { publishFilingEvent } from '@/lib/sse-events';
 import { FilingsCacheService } from '@/services/filings-cache';
 import { VectorStore } from '@/lib/vector/vector-store';
 import { lancedbPath } from '@/lib/profiles';
+import { dateOfDay, dayOf } from '@/lib/filings/day';
+import { writeFiledOn } from '@/lib/filings/filed-date';
 
 /**
  * GET /api/cases/[id]/filings/[filingId] — get a single filing with documents
@@ -85,6 +87,17 @@ export async function DELETE(
     );
   }
 }
+/** Update the Filing row. A new filed date also goes to `filedOn` on the entity row. */
+async function updateFilingRow(
+  tx: any,
+  filingId: string,
+  updateData: Record<string, unknown>,
+) {
+  const filing = await tx.filing.update({ where: { id: filingId }, data: updateData });
+  if ('filingDate' in updateData) await writeFiledOn(tx, filing, dayOf(updateData.filingDate));
+  return filing;
+}
+
 /**
  * Move a filing to another case, carrying everything that hangs off it.
  *
@@ -109,7 +122,7 @@ async function moveFilingToCase(
   updateData: Record<string, unknown>,
 ) {
   return prisma.$transaction(async (tx) => {
-    const filing = await tx.filing.update({ where: { id: filingId }, data: updateData });
+    const filing = await updateFilingRow(tx, filingId, updateData);
 
     // Entity rows adopt `entity.id === Filing.id`. Motion is matched on its
     // `filingId` FK too: a shadow Motion materialized for an attachment-kind
@@ -233,7 +246,13 @@ export async function PATCH(
     const updateData: Record<string, unknown> = {};
     if (body.title && typeof body.title === 'string') updateData.title = body.title.trim();
     if (body.filingType && typeof body.filingType === 'string') updateData.filingType = body.filingType;
-    if (body.filingDate !== undefined) updateData.filingDate = body.filingDate ? new Date(body.filingDate) : null;
+    if (body.filingDate !== undefined) {
+      const filedDay = dayOf(body.filingDate);
+      if (body.filingDate && !filedDay) {
+        return NextResponse.json({ error: 'filingDate is not a date' }, { status: 400 });
+      }
+      updateData.filingDate = dateOfDay(filedDay);
+    }
     if (body.description !== undefined) updateData.description = body.description || null;
     if (body.volumeNumber !== undefined) updateData.volumeNumber = typeof body.volumeNumber === 'number' ? body.volumeNumber : null;
     if (body.isSupplemental !== undefined) updateData.isSupplemental = body.isSupplemental === true;
@@ -290,7 +309,7 @@ export async function PATCH(
       // failing a request whose SQL half is already durable.
       chunkRestamp = await restampChunkCase(move.documentIds, targetCaseId, filingId);
     } else {
-      updated = await prisma.filing.update({ where: { id: filingId }, data: updateData });
+      updated = await prisma.$transaction((tx) => updateFilingRow(tx, filingId, updateData));
     }
 
     // Invalidate Redis cache — both sides of a move, or the filing lingers in

@@ -840,7 +840,7 @@ export default function FilingDetailPage() {
           </div>
         </div>
         {filing.filingDate && (
-          <p className="text-xs text-gray-500 mt-1">Filed: {new Date(filing.filingDate).toLocaleDateString()}</p>
+          <p className="text-xs text-gray-500 mt-1">Filed: {new Date(filing.filingDate).toLocaleDateString(undefined, { timeZone: 'UTC' })}</p>
         )}
         {filing.description && (
           <p className="text-sm text-gray-600 mt-2">{filing.description}</p>

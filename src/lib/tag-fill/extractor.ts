@@ -16,6 +16,8 @@ import { completeAI, AIMessage } from '@/lib/ai/ai-provider';
 import { AIProviderKey } from '@/lib/ai/models';
 import { AppConfig } from '@/lib/db/config';
 import { classifyFilingEntityKind } from '@/lib/filings/classify-entity-kind';
+import { dayOf } from '@/lib/filings/day';
+import { recoverTagObject } from '@/lib/haystack/refs';
 
 /**
  * Allowed haystack tag fields. Mirrored from the route file so this module
@@ -520,8 +522,8 @@ export async function resolveOrCreatePerson(
 // ─── Public: read current value for a target field (column + tags merge) ────
 
 /**
- * Returns the row's effective value for `field`, checking both the explicit
- * column (e.g. Motion.judgeId) and the tags JSON (e.g. tags.judgeRef). Used
+ * Returns the row's effective value for `field`, checking both the tags JSON
+ * (e.g. tags.judgeRef) and the explicit column (e.g. Motion.judgeId). Used
  * to suppress no-op suggestions per advisor guidance.
  */
 export function readCurrentValue(
@@ -529,7 +531,9 @@ export function readCurrentValue(
   field: HaystackTagField,
 ): unknown {
   if (!row) return null;
-  const tags = (row.tags ?? {}) as Record<string, unknown>;
+  // The tag first, then the column: the panel reads them in this order.
+  const tagVal = recoverTagObject(row.tags)[field];
+  if (tagVal != null && tagVal !== '') return tagVal;
 
   // Column-side aliases for the *Ref fields.
   const COLUMN_ALIASES: Partial<Record<HaystackTagField, string[]>> = {
@@ -549,35 +553,24 @@ export function readCurrentValue(
     const v = row[col];
     if (v != null && v !== '') return v;
   }
-  const tagVal = tags[field];
-  if (tagVal != null) return tagVal;
   return null;
 }
 
-/** Cheap structural equality for ref-or-date proposals. */
+/** The bare id in a ref of any shape: `'@x'`, `'x'`, `{val}`, `{id}`. */
+function refId(v: unknown): string | null {
+  const raw = v && typeof v === 'object' ? ((v as any).val ?? (v as any).id) : v;
+  return typeof raw === 'string' && raw ? raw.replace(/^@/, '') : null;
+}
+
+/** Do two values name the same day, or the same record? Any stored shape. */
 export function valuesEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (a == null || b == null) return false;
-  // Ref shape comparison
-  if (typeof a === 'object' && typeof b === 'object') {
-    const ar = (a as any).val ?? (a as any).id;
-    const br = (b as any).val ?? (b as any).id;
-    if (ar && br && String(ar) === String(br)) return true;
-  }
-  // Date string normalisation (ISO prefix)
-  if (typeof a === 'string' && typeof b === 'string') {
-    if (a.slice(0, 10) === b.slice(0, 10)) return true;
-  }
-  // Column value (raw id) vs ref payload
-  if (typeof a === 'string' && typeof b === 'object') {
-    const br = (b as any).val ?? (b as any).id;
-    if (br && String(br) === a) return true;
-  }
-  if (typeof b === 'string' && typeof a === 'object') {
-    const ar = (a as any).val ?? (a as any).id;
-    if (ar && String(ar) === b) return true;
-  }
-  return false;
+  const dayA = dayOf(a);
+  const dayB = dayOf(b);
+  if (dayA && dayB) return dayA === dayB;
+  const idA = refId(a);
+  return idA !== null && idA === refId(b);
 }
 
 // ─── Public: pick the best supporting excerpt for a value ────────────────────
