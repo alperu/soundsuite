@@ -114,6 +114,12 @@ describe('the verdicts', () => {
     expect(res.pageTextLength).toBeGreaterThan(80);
   });
 
+  it('says what a quotation over two pages can hide', async () => {
+    const res = await check({ quote: 'the court will take a recess', page: 4 });
+    expect(res.all.notes.join(' ')).toMatch(/`across-pages`.*footer/);
+    expect((await check({ quote: 'the lantern fell' })).all.notes).toEqual([]);
+  });
+
   it('sends no text of a page', async () => {
     const res = await check({ quote: 'the lantern fell' });
     expect(JSON.stringify(res.all)).not.toMatch(/tin roof|enough words/);

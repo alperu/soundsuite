@@ -408,6 +408,12 @@ function notesFor(counts: Record<Verdict, number>, results: CitationResult[], se
   if (!searchFinished) {
     notes.push('Time ran out before all the text was read. Send the items with `time-ran-out` again, in a smaller call.');
   }
+  if (results.some((r) => r.reason === 'across-pages')) {
+    notes.push(
+      'An `across-pages` item runs from one page to the next. The index leaves out page footers and stamps, so ' +
+      'text can stand between the two parts. Look at both pages.',
+    );
+  }
   if (results.some((r) => r.reason === 'altered-quote')) {
     notes.push('An `altered-quote` item holds "..." or "[ ]". Send each unchanged part as its own item.');
   }

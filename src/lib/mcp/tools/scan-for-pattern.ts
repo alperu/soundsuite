@@ -548,6 +548,12 @@ interface RowMatch extends MatchLines, MatchKind {
   textCut?: true;
 }
 
+/** The pattern can match a space, so its text can be in two chunks. */
+const CAN_SPAN_WORDS = /\s|\\[sSWD]|\.|\[\^/;
+const BREAK_WARNING =
+  'A phrase that runs over the end of a chunk or a page is not found by this scan, so an absent phrase can ' +
+  'still be in the document. To check a quotation, call `verify_citation`: it joins the chunks.';
+
 /**
  * The first hit of `patterns`, cut from the RAW text. Folding can change the
  * length, so the match is found in the folded text and mapped back: a caller
@@ -1330,6 +1336,7 @@ export class ScanForPatternTool extends BaseMCPTool<
       warnings.push(proven ? `Phrases with the status \`absent-over-index\`: ${absence.says}` : absence.says);
     }
 
+    if (proven && phrases.some((p) => p.count === 0 && CAN_SPAN_WORDS.test(p.phrase))) warnings.push(BREAK_WARNING);
     if (params.ocrTolerant && scanned > 0 && phrases.some((p) => p.count === 0)) warnings.push(OCR_RULES);
 
     const crossed = new Set<string>();
@@ -1355,7 +1362,7 @@ export class ScanForPatternTool extends BaseMCPTool<
     if (phrases.some((p) => p.contextOnly > 0)) {
       warnings.push(
         '`contextOnly` counts chunks where a phrase is only in the line that the indexer adds (case, ' +
-        'filing type, summary). That line is not on the page, so these are not in `count`.',
+        'filing type, summary, a comment in the PDF). That line is not on the page, so these are not in `count`.',
       );
     }
 
@@ -1934,6 +1941,8 @@ export class ScanForPatternTool extends BaseMCPTool<
         '`nextCursor` to continue.',
       );
     }
+
+    if (provenAbsence && CAN_SPAN_WORDS.test(params.pattern ?? '')) warnings.push(BREAK_WARNING);
 
     // Take only the requested page
     const { rows: limitedResults, dropped } = keepInScope(

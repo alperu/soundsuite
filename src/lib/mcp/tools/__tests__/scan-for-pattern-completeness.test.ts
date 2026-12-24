@@ -55,6 +55,24 @@ it.each([
   expect(warnings.join(' ')).toMatch(/proven absent from/);
 });
 
+const BREAK_NOTE = /runs over the end of a chunk or a page/;
+
+it.each([
+  ['a pattern', { pattern: '[p]urple\\s+anvil' }],
+  ['a pattern with a gap', { pattern: '[p]urple.{1,9}anvil' }],
+  ['a phrase in a list', { patterns: ['copper kettle', 'purple anvil'] }],
+])('says that an absent phrase can still be over a break: %s', async (_name, params) => {
+  expect((await scan(params)).warnings.join(' ')).toMatch(BREAK_NOTE);
+});
+
+it.each([
+  ['one word', { pattern: '[z]zyzx' }],
+  ['a list of single words', { patterns: ['zzyzx'] }],
+  ['a phrase that is found', { patterns: ['copper kettle'] }],
+])('does not say so for %s', async (_name, params) => {
+  expect((await scan(params)).warnings.join(' ')).not.toMatch(BREAK_NOTE);
+});
+
 it('is not exhaustive while rows remain, or on a later page', async () => {
   const first = await scan({ pattern: '[k]ettle', limit: 30 });
   expect(first.nextCursor).toBeDefined();
