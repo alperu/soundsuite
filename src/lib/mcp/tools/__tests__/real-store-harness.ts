@@ -22,7 +22,12 @@ export interface RealStore {
   store: VectorStore;
   /** Another handle on the same table, as another process would hold. */
   open(): Promise<VectorStore>;
-  add(texts: string[], opts?: { store?: VectorStore; documentId?: string; caseId?: string }): Promise<void>;
+  add(texts: string[], opts?: {
+    store?: VectorStore; documentId?: string; caseId?: string;
+    /** The same page for each row. Default: a new page for each row. */
+    page?: number;
+    metadata?: Record<string, unknown>;
+  }): Promise<void>;
   scan(params: ScanForPatternParams, overlay?: Partial<ToolExecutionContext>): Promise<any>;
   context(overlay?: Partial<ToolExecutionContext>): ToolExecutionContext;
   cleanup(): Promise<void>;
@@ -47,9 +52,10 @@ export async function makeRealStore(texts: string[] = []): Promise<RealStore> {
       metadata: {
         documentId: opts.documentId ?? 'doc-1',
         caseId: opts.caseId ?? 'case-1',
-        pageNumber: ++page,
-        chunkIndex: page,
+        chunkIndex: ++page,
+        pageNumber: opts.page ?? page,
         isExhibit: false,
+        ...opts.metadata,
       },
     })));
   };

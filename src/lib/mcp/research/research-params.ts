@@ -13,6 +13,7 @@
 import type { GatherEvidenceOptions, ResearchMode, RetrievalSettings } from '../research-types';
 import { RESEARCH_TIERS } from '../research-types';
 import { McpError } from '../llm-policy';
+import { guardClauses } from '../../vector/where-clause';
 
 export interface ParsedResearchParams {
   options: Pick<
@@ -180,6 +181,8 @@ export async function parseResearchParams(params: Record<string, unknown> | unde
   const whereClauses = Array.isArray(p.whereClauses)
     ? p.whereClauses.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
     : undefined;
+  // Refuse a bad clause here: later, each sub-query would fail on its own.
+  guardClauses(whereClauses);
   const history = parseHistory(p.history);
   const searchMode = parseEnum(p.searchMode, SEARCH_MODES, 'searchMode');
   const recordStatus = parseEnum(p.recordStatus, RECORD_STATUSES, 'recordStatus');

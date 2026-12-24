@@ -1,6 +1,6 @@
 # A filter clause must not leave the case it is scoped to
 
-**Status:** Proposed · **Effort:** S · **Priority:** P1 · **Created:** 2026-12-24
+**Status:** Done 2026-12-24, not deployed · **Effort:** S · **Priority:** P1 · **Created:** 2026-12-24
 **Report:** [`REPORT-v18-citation-check-field-report.md`](../MCP-Improvements/REPORT-v18-citation-check-field-report.md)
 **Depends on:** nothing. Ship it before or with [task 89](./89-page-filter-and-its-denominator.md)
 
@@ -41,13 +41,14 @@ synthetic table).
 
 | # | Item | Status |
 |---|---|---|
-| 1 | In `buildWhereClause`, reject a clause with unbalanced brackets or an open quote. Reject `;`, `--` and `/*` outside a quoted string. Put brackets around the rest. | ☐ |
-| 2 | Return `INVALID_PARAMS` and name the columns a caller may use. Today the error is generic. | ☐ |
-| 3 | Put scope and draft conditions first. | ☐ |
-| 4 | Check the case and draft status of each returned row. Drop a row outside the scope and warn. | ☐ |
-| 5 | Escape every text value in one shared place. | ☐ |
-| 6 | Use the same code in the chunk preview route. | ☐ |
-| 7 | Stop putting quotes around numbers for `==`. First confirm the fault from the dashboard: the clause fails, but nobody has run the full path. | ☐ |
+| 1 | In `buildWhereClause`, reject a clause with unbalanced brackets or an open quote. Reject `;`, `--` and `/*` outside a quoted string. Put brackets around the rest. | Done. `guardClauses` in `src/lib/vector/where-clause.ts`. A `)` with no `(` before it is refused even when the counts match. |
+| 2 | Return `INVALID_PARAMS` and name the columns a caller may use. Today the error is generic. | Done, also for an unknown column and for a number in quotes. `research_evidence` checks the clauses before its first search. |
+| 3 | Put scope and draft conditions first. | Done by item 1. The order has no effect once each clause has brackets; a test puts the scope last. The two callers are not changed. |
+| 4 | Check the case and draft status of each returned row. Drop a row outside the scope and warn. | Done in `scan_for_pattern` (case) and `query_case_knowledge` (case and draft), on the rows to return. The scan has no draft filter. |
+| 5 | Escape every text value in one shared place. | Done for the store, the search code and the MCP tools: `sqlText`. Other routes with their own correct escaping are not changed. Before, a delete with a double quote in the id could reach another document. |
+| 6 | Use the same code in the chunk preview route. | Done. |
+| 7 | Stop putting quotes around numbers for `==`. First confirm the fault from the dashboard: the clause fails, but nobody has run the full path. | Done. The fault was real on the full path: `pageNumber==3` failed in the chunk preview and in `query_case_knowledge`. The column now decides the quotes. A list with `or`, and a comparison of a text column with a number, had the same fault. |
+| 8 | Found during the work: the second search that a page reference starts used only the case filter. It dropped `whereClauses` and the draft filter. | Done. It uses the full filter. |
 
 ## Risks
 

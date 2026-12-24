@@ -6,6 +6,7 @@ import {
 } from '../tool-types';
 import { SearchQuery, MatchQuery, BooleanQuery, Occur, Operator } from '../../vector/vector-store';
 import { keywordIndexGap } from '../../vector/keyword-index';
+import { guardClauses, keepInScope } from '../../vector/where-clause';
 import type { FullTextQuery } from '../../vector/vector-store';
 import { buildRecordCitationInput } from '../../citations/record-citation-input';
 import { QueryPreprocessor } from '../../search/query-preprocessor';
@@ -231,6 +232,7 @@ export class QueryCaseKnowledgeTool extends BaseMCPTool<
       err.code = 'INVALID_PARAMS';
       throw err;
     }
+    guardClauses(params.whereClauses);
   }
 
   async executeImpl(
@@ -451,6 +453,10 @@ export class QueryCaseKnowledgeTool extends BaseMCPTool<
     // Perform primary search
     markPhase('buildQuery');
     let searchResults = await context.vectorStore.search(searchQuery);
+    const rowScope = { caseIds: caseScopeIds(scope), recordStatus };
+    const scoped = keepInScope(searchResults, rowScope);
+    searchResults = scoped.rows;
+    if (scoped.warning) warnings.push(scoped.warning);
     if (searchMode !== 'vector') {
       // Read after the search: rows added in between can only add a warning.
       const gap = keywordIndexGap(await context.vectorStore.tableState?.());
@@ -484,7 +490,7 @@ export class QueryCaseKnowledgeTool extends BaseMCPTool<
     // If page references were extracted, run a secondary metadata-filtered search and merge
     if (processed.pageReferences && searchResults.length < retrievalLimit) {
       const pageRef = processed.pageReferences;
-      const metadataFilter: Record<string, any> = { ...scopeFilter };
+      const metadataFilter: Record<string, any> = { ...searchQuery.filter };
       if (pageRef.page !== undefined) metadataFilter.pageNumber = pageRef.page;
       if (pageRef.filingType) metadataFilter.filingType = pageRef.filingType;
 
@@ -499,7 +505,7 @@ export class QueryCaseKnowledgeTool extends BaseMCPTool<
         const secondaryResults = await context.vectorStore.search(secondaryQuery);
         // Merge, avoiding duplicates
         const existingIds = new Set(searchResults.map(r => r.chunkId));
-        for (const sr of secondaryResults) {
+        for (const sr of keepInScope(secondaryResults, rowScope).rows) {
           if (!existingIds.has(sr.chunkId)) {
             searchResults.push(sr);
           }

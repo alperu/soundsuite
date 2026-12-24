@@ -7,6 +7,7 @@ import {
 } from '../tool-types';
 import { SearchQuery, SearchResult, MatchQuery, Operator, type VectorStore } from '../../vector/vector-store';
 import { keywordIndexGap } from '../../vector/keyword-index';
+import { guardClauses, keepInScope } from '../../vector/where-clause';
 import { splitContextLine } from '../../ingestion/context-line';
 import { buildRecordCitationInput } from '../../citations/record-citation-input';
 import { attachMotionIds } from '../motion-resolution';
@@ -849,6 +850,7 @@ export class ScanForPatternTool extends BaseMCPTool<
   }
 
   validateParams(params: ScanForPatternParams): void {
+    guardClauses(params.whereClauses);
     if (!params.pattern || typeof params.pattern !== 'string') {
       const err: any = new Error('Missing or invalid pattern parameter');
       err.code = 'INVALID_PARAMS';
@@ -1422,7 +1424,10 @@ export class ScanForPatternTool extends BaseMCPTool<
     }
 
     // Take only the requested page
-    const limitedResults = matchedResults.slice(0, limit);
+    const { rows: limitedResults, warning: outOfScope } = keepInScope(
+      matchedResults.slice(0, limit), { caseIds: scopeIds },
+    );
+    if (outOfScope) warnings.push(outOfScope);
 
     // An operator asserting a quotation should know the match crossed a printed
     // line number rather than appearing as contiguous text. Checked on the rows

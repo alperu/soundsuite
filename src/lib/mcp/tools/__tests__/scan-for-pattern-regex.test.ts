@@ -343,10 +343,10 @@ describe('scan_for_pattern — true regex recall', () => {
 
     it('accepts another limit, defaults written out, and the case ids in another order', async () => {
       const h = anyCase(makeHarness());
-      const cursor = await firstCursor(h, { pattern: 'unbeknownst', caseIds: ['case-a', 'case-b'] });
+      const cursor = await firstCursor(h, { pattern: 'unbeknownst', caseIds: ['case-1', 'case-2'] });
       const page2: any = await run(tool, h, {
         pattern: 'unbeknownst',
-        caseIds: ['case-b', 'case-a'],
+        caseIds: ['case-2', 'case-1'],
         mode: 'phrase',
         linePermissive: true,
         fold: true,

@@ -12,14 +12,11 @@
  * their selected filings to the `filing_id` arm.
  */
 
+import { sqlTextList } from '../vector/where-clause';
+
 export interface ScopeSelection {
   caseIds: string[];
   filingIds: string[];
-}
-
-/** LanceDB SQL uses doubled single quotes for a literal quote. */
-function sqlList(ids: string[]): string {
-  return ids.map(id => `'${id.replace(/'/g, "''")}'`).join(', ');
 }
 
 /**
@@ -33,8 +30,8 @@ export function scopeToWhereClauses(scope: ScopeSelection): string[] {
   if (caseIds.length === 0 && filingIds.length === 0) return [];
 
   const arms: string[] = [];
-  if (caseIds.length > 0) arms.push(`case_id IN (${sqlList(caseIds)})`);
-  if (filingIds.length > 0) arms.push(`filing_id IN (${sqlList(filingIds)})`);
+  if (caseIds.length > 0) arms.push(`case_id IN (${sqlTextList(caseIds)})`);
+  if (filingIds.length > 0) arms.push(`filing_id IN (${sqlTextList(filingIds)})`);
 
   return [`(${arms.join(' OR ')})`];
 }

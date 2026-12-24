@@ -21,6 +21,7 @@ import { parseBooleanQuery } from '@/lib/search/boolean-query';
 import { extractFieldFilters, resolvePrismaFilters } from '@/lib/search/boolean-to-fts';
 import { prisma } from '@/lib/db/prisma';
 import { lancedbPath } from '@/lib/profiles';
+import { guardClauses } from '@/lib/vector/where-clause';
 
 interface Body {
   filter: string;
@@ -71,7 +72,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     });
   }
 
-  const where = allWhere.join(' AND ');
+  const where = guardClauses(allWhere).join(' AND ');
 
   // Open LanceDB and run the query
   let lancedb: typeof import('@lancedb/lancedb');

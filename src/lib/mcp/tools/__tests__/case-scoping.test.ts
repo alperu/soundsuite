@@ -260,21 +260,21 @@ describe('buildWhereClause — caseIds', () => {
   }
 
   it('emits an IN list for caseIds, quoted like caseId', () => {
-    expect(clauseFor({ caseIds: [CASE_A, CASE_B] })).toBe(`case_id IN ("${CASE_A}", "${CASE_B}")`);
+    expect(clauseFor({ caseIds: [CASE_A, CASE_B] })).toBe(`case_id IN ('${CASE_A}', '${CASE_B}')`);
   });
 
   it('emits IN even for a single id, so the shape is stable', () => {
-    expect(clauseFor({ caseIds: [CASE_A] })).toBe(`case_id IN ("${CASE_A}")`);
+    expect(clauseFor({ caseIds: [CASE_A] })).toBe(`case_id IN ('${CASE_A}')`);
   });
 
   it('never ANDs caseIds with caseId — the two together are unsatisfiable', () => {
     const clause = clauseFor({ caseId: CASE_B, caseIds: [CASE_A] });
-    expect(clause).toBe(`case_id IN ("${CASE_A}")`);
+    expect(clause).toBe(`case_id IN ('${CASE_A}')`);
     expect(clause).not.toContain('AND');
   });
 
   it('leaves the single-case form untouched', () => {
-    expect(clauseFor({ caseId: CASE_A })).toBe(`case_id = "${CASE_A}"`);
+    expect(clauseFor({ caseId: CASE_A })).toBe(`case_id = '${CASE_A}'`);
   });
 });
 

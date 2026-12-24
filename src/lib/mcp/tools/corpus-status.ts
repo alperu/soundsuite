@@ -35,6 +35,7 @@
 import { BaseMCPTool } from './base-tool';
 import { lancedbPath } from '@/lib/profiles';
 import { readKeywordIndexRows } from '../../vector/keyword-index';
+import { sqlText } from '../../vector/where-clause';
 import {
   ToolMetadata,
   ToolExecutionContext,
@@ -297,8 +298,7 @@ async function countChunks(
       for (const row of cases) {
         try {
           // Same quote-escaping idiom as the existing vector count routes.
-          const safe = row.caseId.replace(/'/g, "''");
-          row.chunks = await table.countRows(`case_id = '${safe}'`);
+          row.chunks = await table.countRows(`case_id = ${sqlText(row.caseId)}`);
         } catch {
           row.chunks = null;
         }

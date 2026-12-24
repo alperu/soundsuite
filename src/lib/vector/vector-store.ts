@@ -13,6 +13,7 @@
 
 import * as lancedb from '@lancedb/lancedb';
 import { readKeywordIndexRows, type TableState } from './keyword-index';
+import { asFilterError, guardClauses, sqlText, sqlTextList } from './where-clause';
 import {
   MatchQuery,
   BooleanQuery,
@@ -527,7 +528,9 @@ export class VectorStore {
 
       // No search criteria provided
       return [];
-    } catch (error) {
+    } catch (caught) {
+      const error: any = asFilterError(caught, query.filter);
+      if (error?.code === 'INVALID_PARAMS') throw error;
       throw new Error(`Search failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
@@ -579,7 +582,12 @@ export class VectorStore {
       }
     }
 
-    const rows = await queryBuilder.toArray();
+    let rows: any[];
+    try {
+      rows = await queryBuilder.toArray();
+    } catch (error) {
+      throw asFilterError(error, options.filter);
+    }
 
     return rows.map((row: any) => ({
       ...this.rowToSearchResult(row),
@@ -775,7 +783,7 @@ export class VectorStore {
     }
 
     // Build where clause for text matching
-    let whereClause = `text LIKE '%${this.escapeString(textQuery)}%'`;
+    let whereClause = `text LIKE ${sqlText(`%${textQuery}%`)}`;
 
     // Add additional filters
     if (filter) {
@@ -865,7 +873,7 @@ export class VectorStore {
       await this.refresh();
       const rows = await this.table
         .query()
-        .where(`document_id = "${documentId}"`)
+        .where(`document_id = ${sqlText(documentId)}`)
         .limit(limit)
         .toArray();
       return rows.map((r) => this.rowToSearchResult(r));
@@ -890,7 +898,7 @@ export class VectorStore {
 
     try {
       await this.refresh();
-      await this.table.delete(`document_id = "${documentId}"`);
+      await this.table.delete(`document_id = ${sqlText(documentId)}`);
     } catch (error) {
       throw new Error(`Failed to delete chunks for document ${documentId}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -913,9 +921,8 @@ export class VectorStore {
         logger.info('Adding readiness_score column to LanceDB table');
         await this.table.addColumns([{ name: 'readiness_score', valueSql: '-1' }]);
       }
-      const escaped = documentId.replace(/'/g, "''");
       await this.table.update({
-        where: `document_id = '${escaped}'`,
+        where: `document_id = ${sqlText(documentId)}`,
         values: { readiness_score: score },
       });
     } catch (error) {
@@ -944,10 +951,9 @@ export class VectorStore {
         logger.info('Adding record_status column to LanceDB table');
         await this.table.addColumns([{ name: 'record_status', valueSql: "''" }]);
       }
-      const escaped = documentId.replace(/'/g, "''");
       const value = status === 'unknown' ? '' : status;
       await this.table.update({
-        where: `document_id = '${escaped}'`,
+        where: `document_id = ${sqlText(documentId)}`,
         values: { record_status: value },
       });
     } catch (error) {
@@ -993,9 +999,8 @@ export class VectorStore {
     const IN_CHUNK = 500;
     for (let i = 0; i < documentIds.length; i += IN_CHUNK) {
       const slice = documentIds.slice(i, i + IN_CHUNK);
-      const list = slice.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ');
       await this.table.update({
-        where: `document_id IN (${list})`,
+        where: `document_id IN (${sqlTextList(slice)})`,
         values: { case_id: caseId, case_number: caseNumber },
       });
     }
@@ -1026,7 +1031,6 @@ export class VectorStore {
         logger.info('Adding readiness_score column to LanceDB table');
         await this.table.addColumns([{ name: 'readiness_score', valueSql: '-1' }]);
       }
-      const escaped = documentId.replace(/'/g, "''");
 
       const byScore = new Map<number, number[]>();
       for (const p of pageScores) {
@@ -1040,7 +1044,7 @@ export class VectorStore {
         for (let i = 0; i < pageNums.length; i += IN_CHUNK) {
           const slice = pageNums.slice(i, i + IN_CHUNK);
           await this.table.update({
-            where: `document_id = '${escaped}' AND page_number IN (${slice.join(', ')})`,
+            where: `document_id = ${sqlText(documentId)} AND page_number IN (${slice.join(', ')})`,
             values: { readiness_score: score },
           });
         }
@@ -1074,7 +1078,7 @@ export class VectorStore {
     try {
       await this.refresh();
       const pageList = pageNumbers.join(', ');
-      await this.table.delete(`document_id = "${documentId}" AND page_number IN (${pageList})`);
+      await this.table.delete(`document_id = ${sqlText(documentId)} AND page_number IN (${pageList})`);
     } catch (error) {
       throw new Error(`Failed to delete chunks for pages [${pageNumbers.join(', ')}] of document ${documentId}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -1090,16 +1094,14 @@ export class VectorStore {
     // it — the two together are unsatisfiable. Emitted as `IN (…)` even for a
     // one-element list so the clause shape is stable.
     if (Array.isArray(filter.caseIds) && filter.caseIds.length > 0) {
-      const quoted = filter.caseIds
-        .filter((id: unknown) => typeof id === 'string' && id.length > 0)
-        .map((id: string) => `"${id}"`);
-      if (quoted.length > 0) conditions.push(`case_id IN (${quoted.join(', ')})`);
+      const ids = filter.caseIds.filter((id: unknown) => typeof id === 'string' && id.length > 0);
+      if (ids.length > 0) conditions.push(`case_id IN (${sqlTextList(ids)})`);
     } else if (filter.caseId) {
-      conditions.push(`case_id = "${filter.caseId}"`);
+      conditions.push(`case_id = ${sqlText(filter.caseId)}`);
     }
 
     if (filter.documentId) {
-      conditions.push(`document_id = "${filter.documentId}"`);
+      conditions.push(`document_id = ${sqlText(filter.documentId)}`);
     }
 
     if (filter.isExhibit !== undefined) {
@@ -1111,34 +1113,30 @@ export class VectorStore {
     }
 
     if (filter.filingType) {
-      conditions.push(`filing_type = "${filter.filingType}"`);
+      conditions.push(`filing_type = ${sqlText(filter.filingType)}`);
     }
 
     if (filter.caseNumber) {
-      conditions.push(`case_number = "${filter.caseNumber}"`);
+      conditions.push(`case_number = ${sqlText(filter.caseNumber)}`);
     }
 
     if (filter.documentType) {
-      conditions.push(`document_type = "${filter.documentType}"`);
+      conditions.push(`document_type = ${sqlText(filter.documentType)}`);
     }
 
     // Record status: 'filed' excludes drafts AND unknown rows (only stamped
     // filings pass); 'draft' returns drafts only; 'any' / absent = no filter.
     // Rows indexed before the column existed read as '' via the schema
-    // default, so `record_status != "draft"` would also be safe here.
+    // default, so `record_status != 'draft'` would also be safe here.
     if (filter.recordStatus === 'filed' || filter.recordStatus === 'draft') {
-      conditions.push(`record_status = "${filter.recordStatus}"`);
+      conditions.push(`record_status = ${sqlText(filter.recordStatus)}`);
     } else if (filter.recordStatus === 'not-draft') {
-      conditions.push(`record_status != "draft"`);
+      conditions.push(`record_status != 'draft'`);
     }
 
-    // Escape hatch: raw SQL conditions injected by the boolean-query
-    // field-filter extractor. Already SQL-escaped at the call site.
-    if (Array.isArray(filter._rawWhere)) {
-      for (const c of filter._rawWhere) {
-        if (typeof c === 'string' && c.length > 0) conditions.push(c);
-      }
-    }
+    // Raw SQL from a caller. Checked and put in brackets, so an OR in it cannot
+    // cancel a condition above (docs/tasks/88).
+    conditions.push(...guardClauses(filter._rawWhere));
 
     return conditions.join(' AND ');
   }
@@ -1199,13 +1197,6 @@ export class VectorStore {
    */
   private escapeRegex(str: string): string {
     return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  }
-
-  /**
-   * Escape string for SQL LIKE clause.
-   */
-  private escapeString(str: string): string {
-    return str.replace(/'/g, "''");
   }
 
   /**

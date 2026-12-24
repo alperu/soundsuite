@@ -207,7 +207,7 @@ describe('POST /api/haystack/read-grid', () => {
     const res = await POST(mkReq({ filter: 'volumeNumber==3' }))
     expect(res.status).toBe(200)
     const json = await res.json()
-    expect(json.debug.droppedClauses).toContain("volume_number = '3'")
+    expect(json.debug.droppedClauses).toContain('volume_number = 3')
     expect(json.resolvedFilter).toBe('1 = 1')
   })
 

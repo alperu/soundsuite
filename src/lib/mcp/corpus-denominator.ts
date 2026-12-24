@@ -26,6 +26,7 @@
 
 import type { ToolExecutionContext } from './tool-types';
 import { lancedbPath } from '@/lib/profiles';
+import { sqlTextList } from '../vector/where-clause';
 
 const CHUNKS_TABLE = 'chunks';
 
@@ -75,10 +76,6 @@ export function clearCorpusDenominatorCache(): void {
 function scopeKey(caseIds: string[] | undefined): string {
   if (!caseIds || caseIds.length === 0) return 'corpus';
   return [...caseIds].sort().join(',');
-}
-
-function sqlList(caseIds: string[]): string {
-  return caseIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ');
 }
 
 /**
@@ -167,7 +164,7 @@ async function countChunks(
 
     const total =
       caseIds && caseIds.length > 0
-        ? await table.countRows(`case_id IN (${sqlList(caseIds)})`)
+        ? await table.countRows(`case_id IN (${sqlTextList(caseIds)})`)
         : await table.countRows();
 
     // A zero chunk count where documents are indexed is a contradiction between

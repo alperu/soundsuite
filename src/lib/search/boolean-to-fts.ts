@@ -33,6 +33,7 @@ import {
   Occur,
   FullTextQuery,
 } from '../vector/vector-store';
+import { sqlTextList, sqlValueFor } from '../vector/where-clause';
 import { logger } from '@/lib/logger';
 
 export class BooleanFtsConversionError extends Error {}
@@ -197,10 +198,6 @@ export interface PrismaTraversalRequest {
   negate?: boolean;
 }
 
-function sqlEscape(v: string): string {
-  return v.replace(/'/g, "''");
-}
-
 // Rebuild the surface literal for a degraded TERM. Uses canonical Axon syntax
 // (`field==value`, `field->field==value`, `field==@uuid`) so round-trip stays
 // stable through astSerialize.
@@ -320,7 +317,7 @@ export function extractFieldFilters(input: Node): {
         // the caller will pop the last clause (legacy behavior). For ref-eq
         // we DO emit a negative predicate now — invert if negated.
         const sqlOp = (cmp === '==') === !negated ? '=' : '!=';
-        whereClauses.push(`${resolver.column} ${sqlOp} '${sqlEscape(node.value)}'`);
+        whereClauses.push(`${resolver.column} ${sqlOp} ${sqlValueFor(resolver.column, node.value)}`);
         return null;
       }
 
@@ -334,10 +331,18 @@ export function extractFieldFilters(input: Node): {
       }
 
       // lance-scalar: equality (==) → SQL `=`; everything else uses its
-      // direct SQL counterpart.
+      // direct SQL counterpart. The column decides the quotes, not the value:
+      // LanceDB refuses a quoted page number and an unquoted case number.
+      const rhs = sqlValueFor(resolver.column, node.value);
+      if (rhs === null) {
+        logger?.warn?.('Text value on a number field — degrading to bare text match', {
+          field, op: cmp, value: node.value,
+        });
+        return { op: 'TERM', value: literal, phrase: node.phrase };
+      }
       if (cmp === '==') {
         const op = negated ? '!=' : '=';
-        whereClauses.push(`${resolver.column} ${op} '${sqlEscape(node.value)}'`);
+        whereClauses.push(`${resolver.column} ${op} ${rhs}`);
         return null;
       }
       const sqlOp = cmp === '!=' ? '!='
@@ -345,9 +350,6 @@ export function extractFieldFilters(input: Node): {
         : cmp === '<=' ? '<='
         : cmp === '>'  ? '>'
         :                 '<'; // '<'
-      // Numeric values pass through unquoted; everything else gets quoted.
-      const safeNumeric = /^-?\d+(\.\d+)?$/.test(node.value);
-      const rhs = safeNumeric ? node.value : `'${sqlEscape(node.value)}'`;
       whereClauses.push(`${resolver.column} ${sqlOp} ${rhs}`);
       return null;
     }
@@ -420,14 +422,15 @@ export function extractFieldFilters(input: Node): {
             allEligible = false; break;
           }
           const arr = groups.get(resolver.column) ?? [];
-          arr.push(c.value);
+          const value = sqlValueFor(resolver.column, c.value);
+          if (value === null) { allEligible = false; break; }
+          arr.push(value);
           groups.set(resolver.column, arr);
         }
         if (allEligible && groups.size > 0) {
           const parts: string[] = [];
           for (const [col, values] of groups) {
-            const escaped = values.map((v) => `'${sqlEscape(v)}'`).join(', ');
-            parts.push(`${col} IN (${escaped})`);
+            parts.push(`${col} IN (${values.join(', ')})`);
           }
           whereClauses.push(parts.length === 1 ? parts[0] : `(${parts.join(' OR ')})`);
           return null;
@@ -542,9 +545,8 @@ export async function resolvePrismaFilters(
         );
         continue;
       }
-      const quoted = ids.map(id => `'${sqlEscape(id)}'`).join(', ');
       const op = req.negate ? 'NOT IN' : 'IN';
-      whereClauses.push(`case_id ${op} (${quoted})`);
+      whereClauses.push(`case_id ${op} (${sqlTextList(ids)})`);
     } catch (err) {
       logger?.warn?.('Prisma traversal failed — degrading to bare text match', {
         path: req.path, op: req.cmp, value: req.value,
