@@ -172,8 +172,10 @@ export function preparePattern(
   };
 
   // Fold first: `…` folds to three dots, and an unescaped dot matches anything.
+  // Then make each tab or line end a space, so line tolerance treats it as a gap.
+  const folded = opts.fold ? foldText(pattern) : pattern;
   const base = opts.literal
-    ? escapeLiteral(opts.fold ? foldText(pattern) : pattern)
+    ? escapeLiteral(opts.linePermissive ? folded.replace(/\s+/g, ' ') : folded)
     : pattern;
   const strictSource = opts.fold ? foldText(base) : base;
   const tolerant = opts.linePermissive
