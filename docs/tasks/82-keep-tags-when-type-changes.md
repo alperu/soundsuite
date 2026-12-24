@@ -61,7 +61,7 @@ transaction. A value already in the new table wins. Keep the old row.
 ## Facts
 
 - The filed date follows `Filing.filingDate`, so an old row cannot replace a date. If the filing and the row
-  that was left have no date, a date on the new row stays.
+  that was left have no date, a date on the new row stays, and the filing takes it.
 - The copy never writes the volume or the supplement. The filing row holds them, and citations read them
   there.
 - The two edit dialogs sent the filing and the tags at the same time. They now send the tags second, so
@@ -77,6 +77,8 @@ transaction. A value already in the new table wins. Keep the old row.
 - Two admin routes also change a type and do not copy tags: `src/app/api/admin/filings/reclassify/route.ts:146`
   and `src/app/api/admin/filing-types/route.ts:145`.
 - If the user clears a tag under the new type and changes back, the old row shows the tag again.
+  The filed date does this too, unless the same edit clears it. The code cannot tell a cleared date from a
+  date that an older version left behind. The user decides if that is right.
 
 ## Out of scope
 

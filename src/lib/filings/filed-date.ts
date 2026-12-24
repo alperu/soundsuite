@@ -5,7 +5,7 @@
  * first, and the filing routes use the second.
  */
 import { classifyFilingEntityKind } from '@/lib/filings/classify-entity-kind'
-import { dateOfDay } from '@/lib/filings/day'
+import { dateOfDay, dayOf } from '@/lib/filings/day'
 import { recoverTagObject } from '@/lib/haystack/refs'
 
 /**
@@ -22,6 +22,12 @@ export function ownModelForFiling(filingType: string | null | undefined): string
 /** Write the column. Call it in the transaction that writes the entity row. */
 export async function writeFilingDate(db: any, filingId: string, day: string | null): Promise<void> {
   await db.filing.update({ where: { id: filingId }, data: { filingDate: dateOfDay(day) } })
+}
+
+/** The day in `filedOn` on the filing's own row, or null. */
+export async function readFiledOn(db: any, filing: { id: string; filingType: string }): Promise<string | null> {
+  const row = await db[ownModelForFiling(filing.filingType)].findUnique({ where: { id: filing.id } })
+  return row ? dayOf(recoverTagObject(row.tags).filedOn) ?? dayOf(row.filedOn) : null
 }
 
 /**

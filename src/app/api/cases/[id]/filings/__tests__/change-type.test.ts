@@ -140,6 +140,13 @@ it.each([
   seed({ filingType: 'Notice' }, { [model]: old, motionAttachment: { attachmentKind: 'notice', tags: { notice: MARK } } })
   await edit({ filingType: type })
   expect(row(model)).toMatchObject(old)
+  // The filing holds the same day: search and the scope graph read it there.
+  expect(row('filing').filingDate).toEqual(DAY)
+  await edit({ filingType: 'Notice', filingDate: null })
+  expect(row('filing').filingDate).toBeNull()
+  await edit({ filingType: type, filingDate: null })
+  expect(row('filing').filingDate).toBeNull()
+  expect(row(model).filedOn ?? row(model).tags?.filedOn ?? null).toBeNull()
 })
 
 // The Reporter's Record holds this date in a column. A tag would hide each later edit.
@@ -154,6 +161,22 @@ it('moves the hearing date of a transcript to the column of a record, and back',
   const back = await edit({ filingType: 'Transcript' })
   expect(row('motionAttachment').tags.hearingDate).toBe('2020-01-02')
   expect(back.tagsNotCopied).toBeUndefined()
+})
+
+it('does not replace a hearing date that the record has, and says so', async () => {
+  seed({ filingType: 'Transcript' }, {
+    motionAttachment: { attachmentKind: 'transcript', tags: { transcript: MARK, hearingDate: '2020-01-02' } },
+    reportersRecord: { hearingDate: new Date('2021-05-06T00:00:00.000Z') },
+  })
+  const body = await edit({ filingType: "Reporter's Record" })
+  expect(row('reportersRecord').hearingDate.toISOString()).toBe('2021-05-06T00:00:00.000Z')
+  expect(body.tagsNotCopied).toEqual(['hearingDate'])
+})
+
+it('copies the hearing date of a record to a tag as a day', async () => {
+  seed({ filingType: "Reporter's Record" }, { reportersRecord: { hearingDate: DAY } })
+  await edit({ filingType: 'Transcript' })
+  expect(row('motionAttachment').tags.hearingDate).toBe('2020-01-02')
 })
 
 // Task 101: the type decides between CR and RR in a citation.

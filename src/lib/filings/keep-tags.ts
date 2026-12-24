@@ -100,10 +100,13 @@ export async function keepTagsOnTypeChange(tx: any, filing: Filing, oldType: str
     columns.revisionSeq = copy.revisionSeq
     delete copy.revisionSeq
   }
-  if (toModel === 'reportersRecord' && dayOf(copy.hearingDate)) {
+  const hearingDay = dayOf(copy.hearingDate)
+  if (hearingDay && toModel === 'reportersRecord') {
     // A column here. As a tag it would win over the column, and hide each later edit.
-    columns.hearingDate = dateOfDay(dayOf(copy.hearingDate))
+    columns.hearingDate = dateOfDay(hearingDay)
     delete copy.hearingDate
+  } else if (hearingDay) {
+    copy.hearingDate = hearingDay
   }
   if (copy.fileRef) {
     // On some tables this is a foreign key, and the document can be gone.

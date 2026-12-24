@@ -5,7 +5,7 @@ import { FilingsCacheService } from '@/services/filings-cache';
 import { VectorStore } from '@/lib/vector/vector-store';
 import { lancedbPath } from '@/lib/profiles';
 import { dateOfDay, dayOf } from '@/lib/filings/day';
-import { writeFiledOn } from '@/lib/filings/filed-date';
+import { readFiledOn, writeFiledOn } from '@/lib/filings/filed-date';
 import { keepTagsOnTypeChange } from '@/lib/filings/keep-tags';
 
 /**
@@ -90,7 +90,8 @@ export async function DELETE(
 }
 /**
  * Update the Filing row. A new type takes the tags along. A new filed date also
- * goes to `filedOn` on the entity row.
+ * goes to `filedOn` on the entity row. A filing with no date takes the one that
+ * the row of the new type has.
  */
 async function updateFilingRow(
   tx: any,
@@ -98,9 +99,14 @@ async function updateFilingRow(
   oldType: string,
   updateData: Record<string, unknown>,
 ) {
-  const filing = await tx.filing.update({ where: { id: filingId }, data: updateData });
+  let filing = await tx.filing.update({ where: { id: filingId }, data: updateData });
   const tagsNotCopied = await keepTagsOnTypeChange(tx, filing, oldType);
-  if ('filingDate' in updateData) await writeFiledOn(tx, filing, dayOf(updateData.filingDate));
+  if ('filingDate' in updateData) {
+    await writeFiledOn(tx, filing, dayOf(updateData.filingDate));
+  } else if (filing.filingType !== oldType && !filing.filingDate) {
+    const filingDate = dateOfDay(await readFiledOn(tx, filing));
+    if (filingDate) filing = await tx.filing.update({ where: { id: filingId }, data: { filingDate } });
+  }
   return { filing, tagsNotCopied };
 }
 
