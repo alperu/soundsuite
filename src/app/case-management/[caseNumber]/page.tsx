@@ -11,10 +11,7 @@ import { isBusyStatus } from '@/lib/document-status';
 import { SelectedEntityProvider } from '@/components/case/selected-entity-context';
 import { AddFilingDialog } from '@/components/case/add-filing-dialog';
 import { TagFillReviewPanel } from '@/components/case/tag-fill-review-panel';
-import type {
-  FillTagSuggestion,
-  FillTagsResponse,
-} from '@/app/api/cases/[id]/fill-haystack-tags/route';
+import { useTagFill } from '@/components/case/use-tag-fill';
 
 interface ActionLog {
   id: string;
@@ -150,18 +147,6 @@ export default function CaseDetailPage() {
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
   const [filesLoading, setFilesLoading] = useState(false);
   const [parseLoading, setParseLoading] = useState(false);
-  const [fillTagsLoading, setFillTagsLoading] = useState(false);
-  // Per-filing fill-haystack-tags spinner state. Keyed by filingId so each
-  // row's button has its own loading indicator independent of the case-wide
-  // toolbar action above.
-  const [perFilingFillLoading, setPerFilingFillLoading] = useState<Set<string>>(new Set());
-  // Phase-2 tag-fill review panel state. Lifted here so the panel can sit
-  // alongside the file tree without re-running the extractor on every render.
-  const [tagFillSuggestions, setTagFillSuggestions] = useState<FillTagSuggestion[] | null>(null);
-  const [tagFillNote, setTagFillNote] = useState<string | undefined>(undefined);
-  const [tagFillScanned, setTagFillScanned] = useState<number | undefined>(undefined);
-  const [tagFillSavedAt, setTagFillSavedAt] = useState<string | null>(null);
-  const [tagFillHasSaved, setTagFillHasSaved] = useState(false);
   const [refreshFolderLoading, setRefreshFolderLoading] = useState(false);
   const [fixPathsLoading, setFixPathsLoading] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
@@ -225,6 +210,12 @@ export default function CaseDetailPage() {
       return prev.map(l => l.id === id ? { ...l, status, detail } : l);
     });
   }, [caseRecord]);
+
+  const patchLog = useCallback((id: string, patch: { status?: 'success' | 'error'; file?: string }) => {
+    setActionLogs(prev => prev.map(l => (l.id === id ? { ...l, ...patch } : l)));
+  }, []);
+
+  const tagFill = useTagFill({ caseId: caseRecord?.id, filings, addLog, updateLog, patchLog });
 
   const cancelLog = useCallback((id: string) => {
     const controller = abortControllersRef.current.get(id);
@@ -532,67 +523,6 @@ export default function CaseDetailPage() {
     window.addEventListener('select-filing-documents', handler);
     return () => window.removeEventListener('select-filing-documents', handler);
   }, []);
-
-  // Open the tag-fill review panel when the toolbar's "Fill haystack tags"
-  // dispatches its result. Only open when suggestions are present — an empty
-  // array (e.g. Phase-1 stub) leaves the actionLog summary as the sole feedback.
-  useEffect(() => {
-    const handler = (e: Event) => {
-      const data = (e as CustomEvent).detail as FillTagsResponse | undefined;
-      if (!data) return;
-      const list = Array.isArray(data.suggestions) ? data.suggestions : [];
-      if (list.length === 0) return;
-      setTagFillSuggestions(list);
-      setTagFillNote(data.note);
-      setTagFillScanned(typeof data.scanned === 'number' ? data.scanned : undefined);
-    };
-    window.addEventListener('haystack-tags-suggestions', handler);
-    return () => window.removeEventListener('haystack-tags-suggestions', handler);
-  }, []);
-
-  // Per-case persistence of the last tag-fill suggestion batch. Lets the user
-  // re-open the review panel later (via "Show Haystack Suggestions") without
-  // re-running the AI extractor. Cleared explicitly when the user closes the
-  // panel via the X button.
-  const tagFillStorageKey = useCallback(
-    (caseId: string) => `case-management.tagFillSuggestions.${caseId}`,
-    [],
-  );
-  // Load persisted batch when the case changes.
-  useEffect(() => {
-    if (!caseRecord) return;
-    try {
-      const raw = localStorage.getItem(tagFillStorageKey(caseRecord.id));
-      if (!raw) {
-        setTagFillHasSaved(false);
-        return;
-      }
-      const parsed = JSON.parse(raw) as {
-        suggestions: FillTagSuggestion[];
-        scanned?: number;
-        savedAt: string;
-      };
-      if (Array.isArray(parsed.suggestions) && parsed.suggestions.length > 0) {
-        setTagFillHasSaved(true);
-        setTagFillSavedAt(parsed.savedAt);
-      }
-    } catch { /* ignore corrupt storage */ }
-  }, [caseRecord, tagFillStorageKey]);
-  // Persist the current batch whenever it changes (skip during apply/clear).
-  useEffect(() => {
-    if (!caseRecord) return;
-    try {
-      if (tagFillSuggestions && tagFillSuggestions.length > 0) {
-        const savedAt = new Date().toISOString();
-        localStorage.setItem(
-          tagFillStorageKey(caseRecord.id),
-          JSON.stringify({ suggestions: tagFillSuggestions, scanned: tagFillScanned, savedAt }),
-        );
-        setTagFillSavedAt(savedAt);
-        setTagFillHasSaved(true);
-      }
-    } catch { /* localStorage quota or disabled */ }
-  }, [tagFillSuggestions, tagFillScanned, caseRecord, tagFillStorageKey]);
 
   const loadFiles = async (caseId: string) => {
     setFilesLoading(true);
@@ -1168,161 +1098,6 @@ export default function CaseDetailPage() {
     } finally { setParseLoading(false); }
   };
 
-  const handleFillHaystackTags = async () => {
-    if (!caseRecord || fillTagsLoading) return;
-    setFillTagsLoading(true);
-    // Process one filing at a time so the user sees progress + suggestions
-    // arrive incrementally instead of waiting 3+ minutes for the full batch.
-    const ids = filings.map(f => f.id);
-    const total = ids.length;
-    const logId = addLog('Tag-fill', `0/${total} processed`);
-    // Reset accumulator and open the review panel immediately (it will
-    // populate as suggestions stream in).
-    setTagFillSuggestions([]);
-    setTagFillNote(undefined);
-    setTagFillScanned(total);
-    let acc: FillTagSuggestion[] = [];
-    let errorCount = 0;
-    try {
-      for (let i = 0; i < ids.length; i++) {
-        const fid = ids[i];
-        const filingTitle = filings[i]?.title || fid.slice(0, 8);
-        // Update the pending log entry's text without flipping its status —
-        // updateLog only accepts terminal states (success/error).
-        setActionLogs(prev =>
-          prev.map(l => l.id === logId
-            ? { ...l, file: `${i + 1}/${total} — ${filingTitle.slice(0, 40)}` }
-            : l,
-          ),
-        );
-        try {
-          const res = await fetch(`/api/cases/${caseRecord.id}/fill-haystack-tags`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ filingIds: [fid], dryRun: true }),
-          });
-          if (res.ok) {
-            const data = await res.json() as FillTagsResponse;
-            const list = Array.isArray(data?.suggestions) ? data.suggestions : [];
-            if (list.length) {
-              acc = [...acc, ...list];
-              setTagFillSuggestions(acc);
-            }
-          } else {
-            errorCount++;
-          }
-        } catch {
-          errorCount++;
-        }
-      }
-      const status = errorCount === 0 ? 'success' : (acc.length > 0 ? 'success' : 'error');
-      updateLog(
-        logId,
-        status,
-        `${total} processed, ${acc.length} suggestions${errorCount ? `, ${errorCount} errors` : ''}`,
-      );
-      // Late event dispatch (kept for any external listeners) — the in-page
-      // panel already updated incrementally via setTagFillSuggestions.
-      window.dispatchEvent(new CustomEvent('haystack-tags-suggestions', {
-        detail: { ok: true, scanned: total, suggestions: acc },
-      }));
-    } finally { setFillTagsLoading(false); }
-  };
-
-  /**
-   * Per-filing "Fill Haystack Tags" — mirrors the single-filing page button
-   * at src/app/case-management/[caseNumber]/[filingSlug]/page.tsx so users
-   * can fire the extractor for one filing without leaving the case overview.
-   *
-   * Flow: dryRun=true → auto-accept every returned suggestion → log to
-   * ActionLog with logType='tag-fill' (same type as the case-wide flow so
-   * audit + revert tooling sees both).
-   */
-  const handleFillHaystackTagsForFiling = async (filingId: string, filingTitle: string) => {
-    if (!caseRecord) return;
-    if (perFilingFillLoading.has(filingId)) return;
-    setPerFilingFillLoading(prev => { const next = new Set(prev); next.add(filingId); return next; });
-    const uiLogId = addLog('Tag-fill (filing)', filingTitle.slice(0, 40));
-    try {
-      const dryRes = await fetch(`/api/cases/${caseRecord.id}/fill-haystack-tags`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filingIds: [filingId], dryRun: true }),
-      });
-      if (!dryRes.ok) throw new Error(`suggest HTTP ${dryRes.status}`);
-      const dryData = await dryRes.json();
-      const suggestions: Array<{ filingId: string; field: string }> = Array.isArray(dryData?.suggestions) ? dryData.suggestions : [];
-
-      if (suggestions.length === 0) {
-        persistActionLog({
-          caseId: caseRecord.id,
-          action: 'fill-haystack-tags',
-          target: filingTitle,
-          status: 'success',
-          detail: 'No suggestions returned for this filing',
-          logType: 'tag-fill',
-        });
-        setActionLogs(prev => prev.map(l => l.id === uiLogId ? { ...l, status: 'done', file: 'no suggestions' } : l));
-        return;
-      }
-
-      const accept = suggestions.map(s => ({ filingId: s.filingId, field: s.field }));
-      const applyRes = await fetch(`/api/cases/${caseRecord.id}/fill-haystack-tags`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filingIds: [filingId], dryRun: false, accept }),
-      });
-      if (!applyRes.ok) throw new Error(`apply HTTP ${applyRes.status}`);
-      const applyData = await applyRes.json();
-      const appliedCount = Array.isArray(applyData?.applied) ? applyData.applied.length : 0;
-
-      persistActionLog({
-        caseId: caseRecord.id,
-        action: 'fill-haystack-tags',
-        target: filingTitle,
-        status: appliedCount > 0 ? 'success' : 'partial',
-        detail: `Applied ${appliedCount} of ${suggestions.length} suggestion(s)`,
-        logType: 'tag-fill',
-      });
-      setActionLogs(prev => prev.map(l => l.id === uiLogId ? { ...l, status: 'done', file: `${appliedCount}/${suggestions.length} applied` } : l));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      persistActionLog({
-        caseId: caseRecord.id,
-        action: 'fill-haystack-tags',
-        target: filingTitle,
-        status: 'error',
-        detail: msg,
-        logType: 'tag-fill',
-      });
-      setActionLogs(prev => prev.map(l => l.id === uiLogId ? { ...l, status: 'error', file: msg.slice(0, 60) } : l));
-    } finally {
-      setPerFilingFillLoading(prev => { const next = new Set(prev); next.delete(filingId); return next; });
-    }
-  };
-
-  /**
-   * Reopen the review panel from the last persisted batch (no AI call). The
-   * user can run the extractor once and come back to finish review later.
-   */
-  const handleShowSavedSuggestions = () => {
-    if (!caseRecord) return;
-    try {
-      const raw = localStorage.getItem(tagFillStorageKey(caseRecord.id));
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as {
-        suggestions: FillTagSuggestion[];
-        scanned?: number;
-        savedAt: string;
-      };
-      if (!Array.isArray(parsed.suggestions) || parsed.suggestions.length === 0) return;
-      setTagFillSuggestions(parsed.suggestions);
-      setTagFillScanned(parsed.scanned);
-      setTagFillSavedAt(parsed.savedAt);
-      setTagFillNote(undefined);
-    } catch { /* ignore */ }
-  };
-
   const formatSize = (bytes: number) => {
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -1661,13 +1436,13 @@ export default function CaseDetailPage() {
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
-                    handleFillHaystackTagsForFiling(tracked.filingId!, tracked.filingTitle!);
+                    tagFill.fillFiling(tracked.filingId!, tracked.filingTitle!);
                   }}
-                  disabled={perFilingFillLoading.has(tracked.filingId)}
+                  disabled={tagFill.busyFilings.has(tracked.filingId)}
                   className="p-0.5 text-gray-300 hover:text-indigo-600 transition-colors opacity-0 group-hover/file:opacity-100 disabled:opacity-100 disabled:text-indigo-600 flex-shrink-0"
                   title="Fill Haystack Tags (this filing only)"
                 >
-                  {perFilingFillLoading.has(tracked.filingId) ? (
+                  {tagFill.busyFilings.has(tracked.filingId) ? (
                     <svg className="w-3.5 h-3.5 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
                   ) : (
                     <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904 L9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.091 3.091Z" /></svg>
@@ -1803,10 +1578,10 @@ export default function CaseDetailPage() {
             </svg>
             {parseLoading ? 'Parsing' : `Parse selected (${selectedFiles.size})`}
           </button>
-          <button onClick={handleFillHaystackTags} disabled={filings.length === 0 || fillTagsLoading}
+          <button onClick={tagFill.fillCase} disabled={filings.length === 0 || tagFill.running}
             title="Fill haystack tags — extract filedOn / receivedOn / judgeRef / movantRef / respondentRef / reporterRef from indexed text using the configured AI model."
             className="inline-flex items-center gap-1 h-7 px-2.5 text-xs font-medium text-white bg-indigo-600 rounded hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
-            {fillTagsLoading ? (
+            {tagFill.running ? (
               <svg className="w-3.5 h-3.5 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
               </svg>
@@ -1815,12 +1590,12 @@ export default function CaseDetailPage() {
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.091 3.091ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456ZM16.894 20.567 16.5 21.75l-.394-1.183a2.25 2.25 0 0 0-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 0 0 1.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 0 0 1.423 1.423l1.183.394-1.183.394a2.25 2.25 0 0 0-1.423 1.423Z" />
               </svg>
             )}
-            <span className="hidden md:inline">{fillTagsLoading ? 'Filling' : 'Fill haystack tags'}</span>
+            <span className="hidden md:inline">{tagFill.running ? 'Filling' : 'Fill haystack tags'}</span>
           </button>
-          <button onClick={handleShowSavedSuggestions}
-            disabled={!tagFillHasSaved || (tagFillSuggestions != null && tagFillSuggestions.length > 0)}
-            title={tagFillHasSaved
-              ? `Show last batch of AI suggestions (saved ${tagFillSavedAt ? new Date(tagFillSavedAt).toLocaleString() : 'recently'}). No new AI call — re-open the review panel to finish accepting / denying.`
+          <button onClick={tagFill.showSaved}
+            disabled={!tagFill.hasSaved || !!tagFill.suggestions?.length}
+            title={tagFill.hasSaved
+              ? `Show last batch of AI suggestions (saved ${tagFill.savedAt ? new Date(tagFill.savedAt).toLocaleString() : 'recently'}). No new AI call — re-open the review panel to finish accepting / denying.`
               : 'No saved suggestions yet — run "Fill haystack tags" first.'}
             className="inline-flex items-center gap-1 h-7 px-2.5 text-xs font-medium text-indigo-700 bg-white border border-indigo-300 rounded hover:bg-indigo-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
@@ -2041,44 +1816,18 @@ export default function CaseDetailPage() {
           </div>
         )}
       </div>
-      {tagFillSuggestions && tagFillSuggestions.length > 0 && (
+      {!!tagFill.suggestions?.length && caseRecord && (
         <TagFillReviewPanel
           caseId={caseRecord.id}
-          suggestions={tagFillSuggestions}
-          note={tagFillNote}
-          scanned={tagFillScanned}
-          onClose={() => {
-            setTagFillSuggestions(null);
-            setTagFillNote(undefined);
-            setTagFillScanned(undefined);
-          }}
+          suggestions={tagFill.suggestions}
+          scanned={tagFill.scanned}
+          onClose={tagFill.close}
           onApplied={({ accepted }) => {
             const logId = addLog('Tag fill', `applied ${accepted} change${accepted === 1 ? '' : 's'}`);
             updateLog(logId, 'success');
             window.dispatchEvent(new Event('filings-changed'));
           }}
-          onDeleteSuggestions={(keys) => {
-            const dropped = new Set(keys);
-            setTagFillSuggestions((prev) => {
-              if (!prev) return prev;
-              const next = prev.filter(
-                (s) => !dropped.has(`${s.filingId}::${s.field}`),
-              );
-              // If the user deletes every row, clear the persisted batch so
-              // re-opening via "Show Haystack Suggestions" doesn't resurrect
-              // them. The auto-persist effect only writes when length > 0.
-              if (next.length === 0) {
-                try {
-                  localStorage.removeItem(tagFillStorageKey(caseRecord.id));
-                  setTagFillHasSaved(false);
-                  setTagFillSavedAt(null);
-                } catch {
-                  /* localStorage disabled */
-                }
-              }
-              return next;
-            });
-          }}
+          onDeleteSuggestions={tagFill.deleteSuggestions}
         />
       )}
     </SelectedEntityProvider>

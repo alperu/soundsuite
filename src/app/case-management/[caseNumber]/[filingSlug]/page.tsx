@@ -491,10 +491,8 @@ export default function FilingDetailPage() {
    * src/app/case-management/[caseNumber]/page.tsx but scopes to a single
    * filingId so the user can fill tags for just the filing they're viewing.
    *
-   * Flow: dryRun=true → if suggestions exist, dryRun=false with auto-accept of
-   * every returned suggestion. Logs both the suggestion run and the apply step
-   * to ActionLog with logType='tag-fill' (same type as the case-wide flow so
-   * audit + revert tooling sees both).
+   * Flow: dryRun=true → show the proposals in the review panel. The user
+   * accepts them there. Logs the run to ActionLog with logType='tag-fill'.
    */
   const handleFillHaystackTags = async () => {
     if (!caseId || !filing || fillTagsLoading) return;
@@ -535,7 +533,7 @@ export default function FilingDetailPage() {
           target,
           status: 'partial',
           detail: scanned !== undefined
-            ? `No candidates detected after scanning ${scanned} chunk(s). Try re-indexing or run AI re-extraction.`
+            ? `No candidates detected after scanning ${scanned} filing(s). Try re-indexing or run AI re-extraction.`
             : `No candidates detected for this filing.`,
           logType: 'tag-fill',
         });
