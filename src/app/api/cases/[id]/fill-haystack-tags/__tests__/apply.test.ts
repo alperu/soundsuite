@@ -66,8 +66,31 @@ describe('apply', () => {
     expect(tagsOf('f1').judgeRef).toBe('@p1')
   })
 
+  it('refuses a chosen person who was merged or deleted since', async () => {
+    addFiling('f1', 'Motion')
+    const out = await apply([{
+      filingId: 'f1', field: 'judgeRef', proposedValue: { _kind: 'ref', val: 'gone' }, currentValue: null,
+    }])
+    expect(out.results[0]).toMatchObject({ status: 'failed', reason: 'person-not-found' })
+    expect(tagsOf('f1')).toEqual({})
+  })
+
+  it('makes one person when "Create new" is chosen for one name on two filings', async () => {
+    addFiling('f1', 'Motion')
+    addFiling('f2', 'Motion')
+    const entry = (filingId: string) => ({
+      filingId, field: 'authoredBy', proposedValue: null, currentValue: null,
+      personSeed: { name: 'Jane Example', marker: null, create: true },
+    })
+    const out = await apply([entry('f1'), entry('f2')])
+    expect(out.applied).toHaveLength(2)
+    expect(db.person.rows).toHaveLength(1)
+    expect(tagsOf('f2').authoredBy).toEqual(tagsOf('f1').authoredBy)
+  })
+
   it('compares people by id', async () => {
     addPerson('p1', 'Omar Sample')
+    addPerson('p2', 'Jane Sample')
     addFiling('f1', 'Motion', { tags: { judgeRef: '@p1' } })
     const out = await apply([{
       filingId: 'f1', field: 'judgeRef', proposedValue: { _kind: 'ref', val: 'p2' },
@@ -131,6 +154,28 @@ describe('undo', () => {
     expect((await undo(applied[0].actionLogId)).status).toBe(200)
     expect(tagsOf('f1').filedOn).toBe('2020-01-01')
     expect(db.filing.rows[0].filingDate.toISOString()).toBe('2020-01-01T00:00:00.000Z')
+  })
+
+  it('does not link a person who was merged or deleted since', async () => {
+    addPerson('p2', 'Jane Sample')
+    addFiling('f1', 'Motion', { tags: { judgeRef: '@p1' } })
+    const { applied } = await apply([{
+      filingId: 'f1', field: 'judgeRef', proposedValue: { _kind: 'ref', val: 'p2' }, currentValue: '@p1',
+    }])
+    expect(await undo(applied[0].actionLogId)).toEqual({ status: 409, body: { ok: false, error: 'person_not_found' } })
+    expect(tagsOf('f1').judgeRef).toEqual({ _kind: 'ref', val: 'p2' })
+  })
+
+  it('works on the row the user sees after a change of type', async () => {
+    addFiling('f1', 'Motion')
+    const { applied } = await apply([filedOn('f1', '2020-01-02'), filedOn('f1', '2020-03-04', '2020-01-02')])
+    db.filing.rows[0].filingType = 'Notice'
+    db.motionAttachment.rows.push({ id: 'f1', caseId: 'c1', attachmentKind: 'notice', tags: { filedOn: '2020-05-05' } })
+    expect((await undo(applied[1].actionLogId)).status).toBe(409)
+    db.motionAttachment.rows[0].tags = { filedOn: '2020-03-04' }
+    expect((await undo(applied[1].actionLogId)).status).toBe(200)
+    expect(db.motionAttachment.rows[0].tags.filedOn).toBe('2020-01-02')
+    expect(db.filing.rows[0].filingDate.toISOString()).toBe('2020-01-02T00:00:00.000Z')
   })
 
   it('puts back a filing date that had no tag', async () => {

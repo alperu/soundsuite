@@ -159,6 +159,7 @@ const NOT_SAVED: Record<ApplyReason, string> = {
 
 const NOT_UNDONE: Record<string, string> = {
   changed_since_apply: 'the tag changed after this fill, so nothing was undone',
+  person_not_found: 'the person who was there before no longer exists, so nothing was undone',
 };
 
 /** A value is stored, and the proposal would replace it. */

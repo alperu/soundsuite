@@ -32,6 +32,7 @@ import {
   type ResolvedFilingTarget,
 } from '@/lib/tag-fill/extractor';
 import { HAYSTACK_TAG_FIELDS, type HaystackTagField } from '@/lib/tag-fill/fields';
+import { REF_TARGET_TABLE } from '@/lib/haystack/ref-keys';
 import { recoverTagObject, refValueToId } from '@/lib/haystack/refs';
 import { findFiledDates, lastPages, type FiledDate, type PageText } from '@/lib/tag-fill/filed-on';
 import {
@@ -303,6 +304,9 @@ export async function POST(
 
       console.log(`[tag-fill] APPLY case=${id} accepted=${acceptList.length} (no LLM re-run)`);
 
+      /** The people that "Create new" made in this request. One name makes one person. */
+      const made = new Map<string, { id: string }>();
+
       for (const entry of acceptList) {
         const field = entry.field as HaystackTagField;
         const refuse = (status: 'skipped' | 'failed', reason: ApplyReason) =>
@@ -376,13 +380,16 @@ export async function POST(
             }
             person = existingMatch;
           }
-          person ??= await createPerson(name, marker);
+          const madeKey = `${marker}|${name.trim().toLowerCase()}`;
+          person ??= made.get(madeKey) ?? (await createPerson(name, marker));
           if (!person) {
             await refusePerson('person-not-saved');
             continue;
           }
+          if (create) made.set(madeKey, person);
           afterValue = { _kind: 'ref', val: person.id };
-        } else if (field === 'authoredBy') {
+        } else if (REF_TARGET_TABLE[field] === 'Person') {
+          // The proposal can be days old, and a merge deletes people.
           const chosen = refValueToId(afterValue);
           if (!chosen || !(await (prisma as any).person.findUnique({ where: { id: chosen }, select: { id: true } }))) {
             await refusePerson('person-not-found');
