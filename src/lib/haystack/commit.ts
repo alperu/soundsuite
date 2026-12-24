@@ -197,7 +197,8 @@ const FILING_ROW_MODELS = new Set(['motion', 'motionAttachment', 'clerksRecord',
 /**
  * The filed day a patch sets, or null when it clears it. Undefined when the
  * patch does not touch it, or holds text that is not a date. Rewrites the value
- * in the split patch as a day without a time.
+ * in the split patch as a day without a time. Throws for text that would empty
+ * the date column.
  */
 function filedDayFromPatch(
   model: string,
@@ -208,7 +209,13 @@ function filedDayFromPatch(
   if (!FILING_ROW_MODELS.has(model) || !('filedOn' in patch)) return undefined
   const raw = patch.filedOn
   const day = raw == null || raw === '' ? null : dayOf(raw)
-  if (day === null && raw != null && raw !== '') return undefined
+  if (day === null && raw != null && raw !== '') {
+    if (!('filedOn' in columnPatch)) return undefined
+    // `splitPatch` reads more forms of a date, and gives null for the rest.
+    const parsed = dayOf(columnPatch.filedOn)
+    if (!parsed) throw new Error('filedOn is not a date')
+    return parsed
+  }
   if ('filedOn' in columnPatch) columnPatch.filedOn = dateOfDay(day)
   else tagPatch.filedOn = day
   return day
@@ -356,7 +363,12 @@ export async function commitEntity(input: {
 
   const { columnPatch, tagPatch } = splitPatch(model, patch)
   enforceFileRefSync(model, columnPatch, tagPatch)
-  const filedDay = filedDayFromPatch(model, patch, columnPatch, tagPatch)
+  let filedDay: string | null | undefined
+  try {
+    filedDay = filedDayFromPatch(model, patch, columnPatch, tagPatch)
+  } catch (e) {
+    return { ok: false, errGridJson: errGrid((e as Error).message) }
+  }
 
   // ─── CREATE ─────────────────────────────────────────────────────────────
   if (!id) {

@@ -119,6 +119,14 @@ describe.each(KINDS)('filedOn on a %s', (kind, filingType, model) => {
   })
 })
 
+it('refuses text that is not a date, and keeps the date that is stored', async () => {
+  seed("Clerk's Record", 'clerksRecord')
+  await save('clerksRecord', { filedOn: '2020-01-02' })
+  expect((await commitEntity({ id: 'f1', kind: 'clerksRecord', patch: { filedOn: 'last spring' } })).ok).toBe(false)
+  expect(db.clerksRecord.rows[0].filedOn.toISOString()).toBe('2020-01-02T00:00:00.000Z')
+  expect(filingDay()).toBe('2020-01-02T00:00:00.000Z')
+})
+
 it('a save on the hidden Motion row of a notice does not move the date', async () => {
   seed('Notice', 'motionAttachment', { filedOn: '2020-01-02' })
   db.filing.rows[0].filingDate = new Date('2020-01-02T00:00:00.000Z')
