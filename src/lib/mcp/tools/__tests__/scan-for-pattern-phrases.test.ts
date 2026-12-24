@@ -47,6 +47,21 @@ describe('an answer for each phrase', () => {
     expect(res.results[0]).toMatchObject({ match: 'tin roof', matchIn: 'page', citationShort: expect.any(String) });
   });
 
+  it('leaves out a row of another case that got past the filter', async () => {
+    await setUp(['The copper lantern fell.']);
+    await real.add(['The copper lantern was sold.'], { documentId: 'doc-2', caseId: 'case-2' });
+    const snapshot = (await real.store.snapshot?.()) ?? real.store;
+    const everyCase = new Proxy(snapshot, {
+      get: (store: any, name) => name === 'scanTextColumn'
+        ? (o: any) => store.scanTextColumn({ ...o, filter: undefined })
+        : name === 'snapshot' ? undefined : typeof store[name] === 'function' ? store[name].bind(store) : store[name],
+    });
+    const res = await ask({ patterns: ['copper lantern'], caseId: 'case-1' }, { vectorStore: everyCase });
+    expect(res.phrases[0]).toMatchObject({ count: 1 });
+    expect(res.results).toHaveLength(1);
+    expect(res.said).toMatch(/1 rows were outside the scope/);
+  });
+
   it('names a short phrase inside a longer one', async () => {
     await setUp(['So the copper lantern fell.']);
     const res = await ask({ patterns: ['copper lantern', 'the copper lantern fell'] });
