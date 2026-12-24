@@ -43,6 +43,9 @@ export interface PageText {
   text: string;
   textDensity: number; // Characters per page
   renderFailed?: boolean; // True if page rendering/extraction failed
+  /** True when `text` came from OCR, not from the PDF text layer. Read only by
+   * structure-producer, so it is not twin-declared in text-chunker.ts. */
+  textFromOcr?: boolean;
   /** Structured blocks from a docparse producer (PLAN-ss-docparse §0.1).
    * NOTE: declared on BOTH PageText interfaces (here and text-chunker.ts) —
    * they are structurally-typed twins; adding a field to only one silently

@@ -1589,6 +1589,7 @@ export class IngestionPipeline {
               text: data.text,
               textDensity: data.textDensity,
               renderFailed: false,
+              textFromOcr: data.source === 'ocr',
             }));
         }
       }
@@ -1638,6 +1639,7 @@ export class IngestionPipeline {
               text: data.text,
               textDensity: data.textDensity,
               renderFailed: false,
+              textFromOcr: data.source === 'ocr',
             }));
         }
       }
@@ -1747,6 +1749,7 @@ export class IngestionPipeline {
             page.text = data.text;
             page.textDensity = data.textDensity;
             page.renderFailed = false;
+            page.textFromOcr = true;
           }
         }
       }
@@ -1929,6 +1932,7 @@ export class IngestionPipeline {
             prepared.page.text = ocrResult.text;
             prepared.page.textDensity = ocrResult.text.length;
             prepared.page.renderFailed = false;
+            prepared.page.textFromOcr = true;
             ocrCount++;
             this.logger.info(`OCR succeeded for page ${prepared.page.pageNumber}`, {
               pageNumber: prepared.page.pageNumber,

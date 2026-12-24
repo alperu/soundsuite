@@ -394,6 +394,7 @@ export async function POST(
         try {
           await publishProgress(id, 'text-extraction', 'Extracting page structure...', 72, pages);
           const { produceStructuredPages } = await import('@/lib/ingestion/structure-producer');
+          for (const page of targetPages) page.textFromOcr = ocrDonePages.has(page.pageNumber);
           const counters = await produceStructuredPages({
             filePath: doc.filePath,
             pages: targetPages,

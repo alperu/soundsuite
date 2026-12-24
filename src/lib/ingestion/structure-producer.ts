@@ -25,6 +25,8 @@ import { cropRegion, type RegionCrop, type CropOptions } from './page-region-cro
 import { asTaskEngine, type IOCREngine } from './ocr-engine';
 import { normalizeTableOutput } from './otsl';
 import type { PageText } from './pdf-parser';
+import { figureTextEmbeddable } from './structured-chunker';
+import type { DocparseBlock } from './docparse-types';
 import { createLogger } from '../logger';
 
 const logger = createLogger('StructureProducer');
@@ -39,6 +41,9 @@ export interface StructureCounters {
   /** Figure blocks OCR'd via the 'ocr' task (task #11). */
   figuresOcrAttempted: number;
   figuresOcrAccepted: number;
+  /** Pages that kept their OCR text because the blocks held much less (task 95).
+   * Absent when there are none. */
+  ocrTextKeptPages?: number;
 }
 
 export interface ProduceOptions {
@@ -66,6 +71,42 @@ export interface ProduceOptions {
    * never shows a stale "Starting...".
    */
   onProgress?: (done: number, total: number, detail: string) => void;
+}
+
+/**
+ * Blocks with less than this share of the OCR text do not replace it. In a
+ * sample of 1,117 OCR pages the share is under 0.3 or over 0.6 for all but 7.
+ */
+const MIN_BLOCK_TEXT_SHARE = 0.5;
+/** A block with this share of its words in the OCR text is a second copy. */
+const COPY_WORD_SHARE = 0.8;
+
+const FURNITURE = new Set<DocparseBlock['type']>(['page_header', 'page_footer', 'page_number', 'seal', 'signature']);
+const words = (s: string): string[] => s.toLowerCase().match(/[a-z0-9]{3,}/g) ?? [];
+
+/**
+ * Page OCR can read a scan whose text layer holds only a stamp. When the blocks
+ * hold much less text than the OCR did, returns the OCR text as one block, plus
+ * the blocks that are not a copy of it. Returns null when the blocks are fine.
+ */
+function keepOcrText(ocrText: string, blocks: DocparseBlock[]): DocparseBlock[] | null {
+  // What the chunker indexes: these blocks, or all blocks when there are none
+  // (its page fallback).
+  const searchable = blocks.filter(b => b.text.trim()
+    && !FURNITURE.has(b.type) && (b.type !== 'figure' || figureTextEmbeddable(b.text)));
+  const length = (searchable.length > 0 ? searchable : blocks).reduce((sum, b) => sum + b.text.trim().length, 0);
+  if (length >= ocrText.trim().length * MIN_BLOCK_TEXT_SHARE) return null;
+
+  const ocrWords = new Set(words(ocrText));
+  const isCopy = (b: DocparseBlock) => {
+    const w = words(b.text);
+    return w.length > 0 && w.filter(x => ocrWords.has(x)).length >= w.length * COPY_WORD_SHARE;
+  };
+  const order = Math.max(-1, ...blocks.map(b => b.order)) + 1;
+  return [
+    { type: 'paragraph', text: ocrText, bbox: null, order },
+    ...blocks.filter(b => FURNITURE.has(b.type) || !isCopy(b)),
+  ];
 }
 
 /**
@@ -216,6 +257,21 @@ export async function produceStructuredPages(opts: ProduceOptions): Promise<Stru
         });
       }
     }
+  }
+
+  // After the figure and table OCR above, so a page they read well keeps its blocks.
+  for (const page of bornDigital) {
+    if (!page.textFromOcr || !page.blocks) continue;
+    const kept = keepOcrText(page.text, page.blocks);
+    if (!kept) continue;
+    logger.info(`Page ${page.pageNumber}: kept the OCR text, the blocks held much less`, {
+      pageNumber: page.pageNumber,
+      ocrLength: page.text.trim().length,
+      blocksBefore: page.blocks.length,
+      blocksAfter: kept.length,
+    });
+    page.blocks = kept;
+    counters.ocrTextKeptPages = (counters.ocrTextKeptPages ?? 0) + 1;
   }
 
   logger.info('Structured pages produced', { ...counters, file: opts.filePath.split('/').pop() });
