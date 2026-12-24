@@ -16,10 +16,10 @@
 //   - Every field-op TERM has a concrete `compareOp`. The legacy `:` is
 //     normalized to `==` at tokenize time — there is no longer a "compareOp
 //     omitted for `:`" branch.
-//   - Chip aliases (`judge`→`judgeRef`, `filedAfter`→`courtFilingDate>=`,
+//   - Chip aliases (`judge`→`judgeRef`, `filedAfter`→`filingDate>=`,
 //     etc.) are absorbed by the parser via FIELD_ALIASES below. Aliases that
 //     declare an `op` REPLACE the user-typed operator (so `filedAfter==X` and
-//     `filedAfter:X` both become `courtFilingDate>=X`). This was an explicit
+//     `filedAfter:X` both become `filingDate>=X`). This was an explicit
 //     design call so chip-UI shortcuts work in the typed input too.
 
 export type CompareOp = '==' | '!=' | '>=' | '<=' | '>' | '<';
@@ -53,9 +53,10 @@ export const FIELD_ALIASES: Record<string, FieldAlias> = {
   respondent:   { field: 'respondentRef' },
   clerk:        { field: 'clerkRef' },
   reporter:     { field: 'reporterRef' },
-  filedAfter:   { field: 'courtFilingDate', op: '>=' },
-  filedBefore:  { field: 'courtFilingDate', op: '<=' },
-  filedOn:      { field: 'courtFilingDate', op: '==' },
+  filedBy:      { field: 'authoredBy' },
+  filedAfter:   { field: 'filingDate', op: '>=' },
+  filedBefore:  { field: 'filingDate', op: '<=' },
+  filedOn:      { field: 'filingDate' }, // names no direction, so the typed operator stands
 };
 
 // Field-qualified term detection. Accepts `field(->field)*` followed by an

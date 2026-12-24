@@ -49,6 +49,7 @@ const PERSON_REF_ROOTS = new Set([
   'lawyerRef',
   'clerkRef',
   'reporterRef',
+  'authoredBy',
   // Surface forms (parser aliases also accept these — pickers will pass either)
   'judge',
   'movant',
@@ -56,6 +57,7 @@ const PERSON_REF_ROOTS = new Set([
   'lawyer',
   'clerk',
   'reporter',
+  'filedBy',
 ]);
 
 export interface PathValueOption {

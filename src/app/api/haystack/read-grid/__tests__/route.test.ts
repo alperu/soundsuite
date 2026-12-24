@@ -87,6 +87,7 @@ const prismaMock = {
   person: { findMany: jest.fn().mockResolvedValue([]) },
   motionEvent: { findMany: jest.fn().mockResolvedValue([]) },
   personRole: { findMany: jest.fn().mockResolvedValue([]) },
+  filing: { findMany: jest.fn().mockResolvedValue([]) },
 }
 jest.mock('@/lib/db/prisma', () => ({ prisma: prismaMock }))
 
@@ -187,7 +188,7 @@ describe('POST /api/haystack/read-grid', () => {
     // Stub the traversal: judge "Marlow" resolves to person → motion → caseIds.
     prismaMock.person.findMany.mockResolvedValueOnce([{ id: 'p1' }])
     prismaMock.motion.findMany.mockResolvedValueOnce([
-      { caseId: 'c1' }, { caseId: 'c2' },
+      { caseId: 'c1', judgeId: 'p1' }, { caseId: 'c2', tags: { judgeRef: '@p1' } },
     ])
     mockRows = [{ id: 'd1', documentType: 'order', caseId: 'c1' }]
     const res = await POST(mkReq({
@@ -200,6 +201,13 @@ describe('POST /api/haystack/read-grid', () => {
     expect(json.resolvedFilter).toMatch(/"caseId" IN \('c1', 'c2'\)/)
     expect(json.debug.traversalCount).toBe(1)
     expect(json.debug.intermediateIds).toBe(2)
+  })
+
+  test('filedOn goes to the Document grid, not to a list of every case', async () => {
+    prismaMock.filing.findMany.mockResolvedValueOnce([{ id: 'f1' }])
+    const json = await (await POST(mkReq({ filter: 'filedOn==2020-01-02' }))).json()
+    expect(json.table).toBe('Document')
+    expect(json.resolvedFilter).toBe(`"filingId" IN ('f1')`)
   })
 
   test('volumeNumber dropped on Case table → recorded in droppedClauses', async () => {

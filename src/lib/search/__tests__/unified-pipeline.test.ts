@@ -49,7 +49,7 @@ function parse(input: string) {
 
 function makeClient(opts: {
   cases?: Array<{ id: string }>;
-  motions?: Array<{ caseId: string | null; id?: string }>;
+  motions?: Array<{ caseId: string | null; id?: string; judgeId?: string }>;
   persons?: Array<{ id: string }>;
   motionEvents?: Array<{ caseId: string | null }>;
   personRoles?: Array<{ scopeKind: string; scopeId: string; tags: Record<string, unknown> }>;
@@ -60,6 +60,10 @@ function makeClient(opts: {
     person:      { findMany: jest.fn().mockResolvedValue(opts.persons ?? []) },
     motionEvent: { findMany: jest.fn().mockResolvedValue(opts.motionEvents ?? []) },
     personRole:  { findMany: jest.fn().mockResolvedValue(opts.personRoles ?? []) },
+    filing:           { findMany: jest.fn().mockResolvedValue([]) },
+    motionAttachment: { findMany: jest.fn().mockResolvedValue([]) },
+    clerksRecord:     { findMany: jest.fn().mockResolvedValue([]) },
+    reportersRecord:  { findMany: jest.fn().mockResolvedValue([]) },
   };
 }
 
@@ -131,13 +135,12 @@ describe('unified-pipeline — prisma-traverse', () => {
     expect(prismaRequests[0].value).toBe('p-1');
 
     const client = makeClient({
-      motions: [{ caseId: 'c-a' }, { caseId: 'c-b' }, { caseId: 'c-a' }],
+      motions: [
+        { caseId: 'c-a', judgeId: 'p-1' }, { caseId: 'c-b', judgeId: 'p-1' }, { caseId: 'c-a', judgeId: 'p-1' },
+        { caseId: 'c-z', judgeId: 'p-2' },
+      ],
     });
     const { whereClauses: more } = await resolvePrismaFilters(prismaRequests, client);
-    expect(client.motion.findMany).toHaveBeenCalledWith({
-      where: { judgeId: 'p-1' },
-      select: { caseId: true },
-    });
     expect(more).toEqual([`case_id IN ('c-a', 'c-b')`]);
   });
 
@@ -148,16 +151,12 @@ describe('unified-pipeline — prisma-traverse', () => {
 
     const client = makeClient({
       persons: [{ id: 'p-1' }],
-      motions: [{ caseId: 'c-1' }, { caseId: 'c-2' }],
+      motions: [{ caseId: 'c-1', judgeId: 'p-1' }, { caseId: 'c-2', judgeId: 'p-1' }, { caseId: 'c-3', judgeId: 'p-2' }],
     });
     const { whereClauses: more } = await resolvePrismaFilters(prismaRequests, client);
     expect(client.person.findMany).toHaveBeenCalledWith({
       where: { displayName: 'Roberts' },
       select: { id: true },
-    });
-    expect(client.motion.findMany).toHaveBeenCalledWith({
-      where: { judgeId: { in: ['p-1'] } },
-      select: { caseId: true },
     });
     expect(more).toEqual([`case_id IN ('c-1', 'c-2')`]);
   });

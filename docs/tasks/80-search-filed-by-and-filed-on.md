@@ -1,6 +1,6 @@
 # Search must find "filed by" and "filed on"
 
-**Status:** Proposed · **Effort:** M · **Priority:** P2 · **Created:** 2026-12-24
+**Status:** Done · **Effort:** M · **Priority:** P2 · **Created:** 2026-12-24
 **Plan:** [`../PLAN-case-tags-and-persona-picker.md`](../PLAN-case-tags-and-persona-picker.md)
 **Depends on:** [71](./71-filed-by-slot-and-ref-names.md), [72](./72-one-filed-date.md)
 
@@ -43,12 +43,12 @@ column could win over the user's new choice.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Tag filter: for a person or record value, compare with the raw value and with its `val`. | ☐ |
-| 2 | Boolean search: read `judgeRef`, `movantRef` and `respondentRef` from the tags too. | ☐ |
-| 3 | Boolean search: add `authoredBy`, and the word `filedBy` for it. | ☐ |
-| 4 | Person graph: read the tags too. | ☐ |
-| 5 | Point the "filed" words at `Filing.filingDate`, in both lists. | ☐ |
-| 6 | Test the free-text search. It builds `authoredBy==@id` when it takes a person as the author (`src/lib/search/freetext-interpreter.ts:788-789`), so it needs items 1 and 3. | ☐ |
+| 1 | Tag filter: for a person or record value, compare with the raw value and with its `val`. | Done, on one expression that reads the id from either shape, so "not equal" is right too |
+| 2 | Boolean search: read `judgeRef`, `movantRef` and `respondentRef` from the tags too. | Done, for Motion rows. `judgeRef!=@id` also gave the matches before; it now gives the rest |
+| 3 | Boolean search: add `authoredBy`, and the word `filedBy` for it. | Done. It finds filings, not cases. The filter picker offers it too |
+| 4 | Person graph: read the tags too. | Done |
+| 5 | Point the "filed" words at `Filing.filingDate`, in both lists. | Done. The chips also no longer add the word `motionEvent`, which searched the text for that word. `filedOn` keeps the operator that the user typed |
+| 6 | Test the free-text search. It builds `authoredBy==@id` when it takes a person as the author (`src/lib/search/freetext-interpreter.ts:788-789`), so it needs items 1 and 3. | Done for the person. The text also gives `motionEvent and kind=="filed"`, and that table has 0 local rows, so the whole filter finds nothing. No screen uses this route today. Left as it is |
 
 ## Risks
 
@@ -64,6 +64,19 @@ column could win over the user's new choice.
 | The same rows, filter `authoredBy==@p2` | None match | Passes today |
 | Invented motion with only a `movantRef` tag. Search `movantRef==@p1`. | Found | Fails |
 | Invented filing dated 2020-01-02. Search `filedOn` for that day. | Found | Fails |
+
+## Tests
+
+`src/lib/legal/__tests__/haystack-filter-sql.test.ts` runs the filter on a real SQLite in memory.
+`src/lib/search/__tests__/filed-by-and-filed-on.test.ts` covers the words, the chips and the free text.
+
+On a copy of the local data: `filedBy` finds 5 of 5 filings, the graph finds 5 of 5 motions with a movant
+tag, and `filedOn` finds 34 of 34 dated filings.
+
+## Not done
+
+- `clerkRef` and `reporterRef` searches still read `MotionEvent` only, which has 0 local rows.
+- `movantRef` on an attachment or a Reporter's Record does not count. Only Motion rows do, as before.
 
 ## Out of scope
 

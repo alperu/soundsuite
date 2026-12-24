@@ -16,8 +16,8 @@
  *   - a or b                         (or)
  *   - not a / !a                     (not)
  *
- * Ref literals (`@case-1234`) are stored as the literal `@case-1234` string
- * in the JSON, so equality is a straight string compare.
+ * A ref is stored as `"@id"` or as `{_kind:'ref', val:'id'}`. A compare with a
+ * ref literal reads the id out of either shape.
  *
  * `haystack-core`'s AST node names vary slightly across versions; we accept
  * common synonyms. If the AST cannot be parsed, the function throws —
@@ -46,6 +46,27 @@ export function tagPath(tag: string) {
     throw new Error(`Invalid Haystack tag identifier: ${tag}`)
   }
   return sql`json_extract(tags, ${'$.' + tag})`
+}
+
+/** The id a tag links to, in either stored shape. NULL when the tag is empty. */
+function refPath(tag: string) {
+  tagPath(tag) // refuses a bad identifier
+  return sql`ltrim(coalesce(json_extract(tags, ${'$.' + tag + '.val'}), json_extract(tags, ${'$.' + tag})), '@')`
+}
+
+/** The id of a ref literal, or null for any other literal. */
+function refLiteral(n: AnyNode): string | null {
+  const v = n?.value ?? n
+  const json = typeof v?.toJSON === 'function' ? v.toJSON() : v
+  const isRef = v?.constructor?.name === 'HRef' || json?._kind === 'ref'
+  return isRef ? String(json?.val ?? v.value).replace(/^@/, '') : null
+}
+
+function compare(eb: ExpressionBuilder<DB, any>, name: string, op: any, rhs: AnyNode): Expression<any> {
+  const id = refLiteral(rhs)
+  return id === null
+    ? eb(tagPath(name) as any, op, literalValue(rhs).sql as any)
+    : eb(refPath(name) as any, op, sql.lit(id) as any)
 }
 
 // ---------- AST helpers -----------------------------------------------------
@@ -280,8 +301,7 @@ function compileNode(
     const name = asPathName((node as any).path ?? (node as any).lhs ?? (node as any).left)
     if (!name) throw new Error(`cmp-node missing lhs path: ${JSON.stringify(node)}`)
     const rhs = (node as any).val ?? (node as any).rhs ?? (node as any).right ?? (node as any).value
-    const lit = literalValue(rhs)
-    return eb(tagPath(name) as any, op, lit.sql as any)
+    return compare(eb, name, op, rhs)
   }
 
   // Fall-through: legacy comparator labels (eq/ne/lt/le/gt/ge) — kept for
@@ -292,8 +312,7 @@ function compileNode(
     const rhs = (node as any).val ?? (node as any).rhs ?? (node as any).right ?? (node as any).value
     const name = asPathName(lhs)
     if (!name) throw new Error(`Comparator node missing lhs path: ${JSON.stringify(node)}`)
-    const lit = literalValue(rhs)
-    return eb(tagPath(name) as any, cmp, lit.sql as any)
+    return compare(eb, name, cmp, rhs)
   }
 
   // `isa` and `rel` are Haystack 4 concepts we don't model in SQL (they

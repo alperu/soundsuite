@@ -34,6 +34,9 @@ import {
   FullTextQuery,
 } from '../vector/vector-store';
 import { logger } from '@/lib/logger';
+import { dateOfDay, dayOf } from '@/lib/filings/day';
+import { ownModelForFiling } from '@/lib/filings/filed-date';
+import { personInRow, type PersonTag } from './person-tags';
 
 export class BooleanFtsConversionError extends Error {}
 
@@ -52,7 +55,8 @@ export class BooleanFtsConversionError extends Error {}
 //     the legal schema, pre-filtered onto chunks as `case_id IN (...)`.
 //     Used for Person-typed refs (judgeRef/lawyerRef/etc. — these live on
 //     Motion, not on chunks) and Case-attribute paths (`case->jurisdiction`,
-//     `case->state`, etc.).
+//     `case->state`, etc.). `filing-person` and `filing-date` resolve to
+//     filings instead: `filing_id IN (...)`.
 //
 // The traversal kind specifies (a) which legal-schema entity to query and
 // (b) which Person role tag to require, if any. The shape is intentionally
@@ -63,9 +67,10 @@ export type FieldResolver =
   | {
       kind: 'prisma-traverse';
       // Where to start the traversal.
-      via: 'motion-person' | 'case-attribute' | 'case-direct';
-      // For motion-person: the column on Motion (e.g. 'judgeId', 'movantId').
-      motionColumn?: string;
+      via: 'motion-person' | 'case-attribute' | 'case-direct' | 'filing-person' | 'filing-date';
+      // For motion-person: the person tag on Motion. An empty tag falls back
+      // to the old column (`judgeRef` → `Motion.judgeId`).
+      motionTag?: PersonTag;
       // For motion-person: optional Person.tags marker required (e.g. 'lawyer')
       // when the column doesn't already encode the role (lawyer/clerk/reporter
       // aren't dedicated columns on Motion).
@@ -102,15 +107,19 @@ export const FIELD_RESOLVERS: Record<string, FieldResolver> = {
   fileRef: { kind: 'lance-scalar-ref', column: 'document_id' },
 
   // — prisma-traverse: Person-typed refs (live on Motion, not on chunks) —
-  // judge/movant/respondent: have dedicated columns on Motion.
-  judgeRef:      { kind: 'prisma-traverse', via: 'motion-person', motionColumn: 'judgeId' },
-  movantRef:     { kind: 'prisma-traverse', via: 'motion-person', motionColumn: 'movantId' },
-  respondentRef: { kind: 'prisma-traverse', via: 'motion-person', motionColumn: 'respondentId' },
+  // judge/movant/respondent: a tag on Motion, or an old column.
+  judgeRef:      { kind: 'prisma-traverse', via: 'motion-person', motionTag: 'judgeRef' },
+  movantRef:     { kind: 'prisma-traverse', via: 'motion-person', motionTag: 'movantRef' },
+  respondentRef: { kind: 'prisma-traverse', via: 'motion-person', motionTag: 'respondentRef' },
   // lawyer/clerk/reporter: no dedicated Motion columns. Resolve via the
   // PersonRole join with a tag marker — defer to repo helper at execution time.
   lawyerRef:   { kind: 'prisma-traverse', via: 'motion-person', personTag: 'lawyer' },
   clerkRef:    { kind: 'prisma-traverse', via: 'motion-person', personTag: 'courtClerk' },
   reporterRef: { kind: 'prisma-traverse', via: 'motion-person', personTag: 'courtReporter' },
+
+  // — the filing itself: who filed it, and when —
+  authoredBy: { kind: 'prisma-traverse', via: 'filing-person' },
+  filingDate: { kind: 'prisma-traverse', via: 'filing-date' },
 };
 
 // Task #66: XETO marker-tag allowlist. These names appear on `Case.tags`
@@ -173,11 +182,11 @@ const PERSON_ATTRIBUTE_ALLOWLIST: Record<string, string> = {
 };
 
 // 3-hop case->personRole->attribute roles. Maps the middle segment to the
-// Motion column that joins Case→Person.
-const CASE_PERSON_HOPS: Record<string, string> = {
-  judge:      'judgeId',
-  movant:     'movantId',
-  respondent: 'respondentId',
+// Motion tag that joins Case→Person.
+const CASE_PERSON_HOPS: Record<string, PersonTag> = {
+  judge:      'judgeRef',
+  movant:     'movantRef',
+  respondent: 'respondentRef',
 };
 
 // A deferred prisma-traverse request collected by the sync extractor.
@@ -472,7 +481,8 @@ function validateTraversalPath(path: string[]): boolean {
     return false;
   }
   // judgeRef->displayName etc. — 2-hop ref-to-attribute.
-  if (FIELD_RESOLVERS[root]?.kind === 'prisma-traverse' && path.length === 2) {
+  const resolver = FIELD_RESOLVERS[root];
+  if (resolver?.kind === 'prisma-traverse' && resolver.via !== 'filing-date' && path.length === 2) {
     return path[1] in PERSON_ATTRIBUTE_ALLOWLIST;
   }
   return false;
@@ -485,7 +495,7 @@ export interface LegalSchemaClient {
     findMany(args: { where: any; select?: any }): Promise<any[]>;
   };
   motion: {
-    findMany(args: { where: any; select?: any }): Promise<any[]>;
+    findMany(args: { where?: any; select?: any }): Promise<any[]>;
   };
   person: {
     findMany(args: { where: any; select?: any }): Promise<any[]>;
@@ -498,6 +508,11 @@ export interface LegalSchemaClient {
   personRole: {
     findMany(args: { where: any; select?: any }): Promise<any[]>;
   };
+  // For "filed by" and "filed on": the filing, and the row that holds its tags.
+  filing: { findMany(args: { where?: any; select?: any }): Promise<any[]> };
+  motionAttachment: { findMany(args: { select?: any }): Promise<any[]> };
+  clerksRecord: { findMany(args: { select?: any }): Promise<any[]> };
+  reportersRecord: { findMany(args: { select?: any }): Promise<any[]> };
 }
 
 const FANOUT_CAP = 2000;
@@ -506,13 +521,13 @@ const FANOUT_CAP = 2000;
  * Resolve deferred prisma-traverse requests into LanceDB where-clauses.
  *
  * Each request yields a `case_id IN (...)` (or `case_id NOT IN (...)`)
- * predicate. If an intermediate id set exceeds FANOUT_CAP, we log a warning
+ * predicate. "Filed by" and "filed on" yield `filing_id` in its place. If an intermediate id set exceeds FANOUT_CAP, we log a warning
  * and truncate; the user-visible effect is partial recall on that filter
  * (documented in the search docs panel).
  *
  * For 3-hop paths like `case->judge->name=="Roberts"`:
  *   1. person.findMany({where:{displayName:"Roberts"}}) → personIds
- *   2. motion.findMany({where:{judgeId:{in:personIds}}}) → caseIds
+ *   2. the motions whose `judgeRef` is one of them → caseIds
  *   3. emit `case_id IN (caseIds)`
  *
  * For Person-tagged refs (lawyerRef/clerkRef/reporterRef) we can't query by
@@ -527,6 +542,11 @@ export async function resolvePrismaFilters(
   const degraded: PrismaTraversalRequest[] = [];
 
   for (const req of requests) {
+    const resolver = FIELD_RESOLVERS[req.path[0]];
+    const via = resolver?.kind === 'prisma-traverse' ? resolver.via : null;
+    const column = via === 'filing-person' || via === 'filing-date' ? 'filing_id' : 'case_id';
+    // `judgeRef!=@p` gives the ids that match, so turn the predicate around.
+    const negate = !!req.negate !== (req.cmp === '!=' && req.path.length === 1);
     try {
       const ids = await resolveOne(req, client);
       if (ids === null) {
@@ -538,13 +558,13 @@ export async function resolvePrismaFilters(
         // outer AND short-circuits to empty results. Use a sentinel that can't
         // collide with a real uuid.
         whereClauses.push(
-          req.negate ? `1 = 1` : `case_id = '__no_match__'`,
+          negate ? `1 = 1` : `${column} = '__no_match__'`,
         );
         continue;
       }
       const quoted = ids.map(id => `'${sqlEscape(id)}'`).join(', ');
-      const op = req.negate ? 'NOT IN' : 'IN';
-      whereClauses.push(`case_id ${op} (${quoted})`);
+      const op = negate ? 'NOT IN' : 'IN';
+      whereClauses.push(`${column} ${op} (${quoted})`);
     } catch (err) {
       logger?.warn?.('Prisma traversal failed — degrading to bare text match', {
         path: req.path, op: req.cmp, value: req.value,
@@ -557,6 +577,51 @@ export async function resolvePrismaFilters(
   return { whereClauses, degraded };
 }
 
+/** The cases with a motion that names one of these people under `tag`. */
+async function casesByPerson(client: LegalSchemaClient, tag: PersonTag, personIds: string[]): Promise<string[]> {
+  // Read the tags here: a link has two stored shapes, and the tag wins over the column.
+  const motions = await client.motion.findMany({
+    select: { caseId: true, tags: true, judgeId: true, movantId: true, respondentId: true },
+  });
+  return uniqueNonNull(
+    motions.filter((m) => personIds.includes(personInRow(m, tag) ?? '')).map((m) => m.caseId as string | null),
+  );
+}
+
+/** The filings that one of these people filed. */
+async function filingsByAuthor(client: LegalSchemaClient, personIds: string[]): Promise<string[]> {
+  const [filings, motion, motionAttachment, clerksRecord, reportersRecord] = await Promise.all([
+    client.filing.findMany({ select: { id: true, filingType: true } }),
+    client.motion.findMany({ select: { id: true, tags: true } }),
+    client.motionAttachment.findMany({ select: { id: true, tags: true, authoredById: true } }),
+    client.clerksRecord.findMany({ select: { id: true, tags: true } }),
+    client.reportersRecord.findMany({ select: { id: true, tags: true } }),
+  ]);
+  // A filing and its own row share an id. An attachment also has a hidden Motion row.
+  const authors = Object.fromEntries(
+    Object.entries({ motion, motionAttachment, clerksRecord, reportersRecord }).map(([model, rows]) => [
+      model, new Map(rows.map((r) => [r.id as string, personInRow(r, 'authoredBy')])),
+    ]),
+  );
+  return filings
+    .filter((f) => personIds.includes(authors[ownModelForFiling(f.filingType)].get(f.id) ?? ''))
+    .map((f) => f.id as string);
+}
+
+/** The filings with a filed date that fits. A value that is not a day fits none. */
+async function filingsByDate(client: LegalSchemaClient, cmp: CompareOp, value: string): Promise<string[]> {
+  const from = dateOfDay(dayOf(value));
+  if (!from) return [];
+  const next = new Date(from.getTime() + 86_400_000);
+  const filingDate = cmp === '>=' ? { gte: from }
+    : cmp === '>' ? { gte: next }
+    : cmp === '<=' ? { lt: next }
+    : cmp === '<' ? { lt: from }
+    : { gte: from, lt: next }; // `!=` is turned around by the caller
+  const filings = await client.filing.findMany({ where: { filingDate }, select: { id: true } });
+  return filings.map((f) => f.id as string);
+}
+
 async function resolveOne(
   req: PrismaTraversalRequest,
   client: LegalSchemaClient,
@@ -567,20 +632,14 @@ async function resolveOne(
   if (path.length === 1) {
     const resolver = FIELD_RESOLVERS[path[0]];
     if (!resolver || resolver.kind !== 'prisma-traverse') return null;
+    if (resolver.via === 'filing-date') return capFanout(await filingsByDate(client, cmp, value), req);
     if (cmp !== '==' && cmp !== '!=') return null;
     if (!isRef) {
       // Equality against a non-uuid value is meaningless for a Person ref.
       return null;
     }
-    if (resolver.motionColumn) {
-      // Motion.judgeId / movantId / respondentId
-      const motions = await client.motion.findMany({
-        where: { [resolver.motionColumn]: value },
-        select: { caseId: true },
-      });
-      const caseIds = uniqueNonNull(motions.map(m => m.caseId as string | null));
-      return capFanout(caseIds, req);
-    }
+    if (resolver.via === 'filing-person') return capFanout(await filingsByAuthor(client, [value]), req);
+    if (resolver.motionTag) return capFanout(await casesByPerson(client, resolver.motionTag, [value]), req);
     if (resolver.personTag) {
       // lawyerRef / clerkRef / reporterRef — #58.
       const caseIds = await resolvePersonTagFilter([value], resolver.personTag, client);
@@ -634,23 +693,20 @@ async function resolveOne(
     const persons = await client.person.findMany({ where: personWhere, select: { id: true } });
     const personIds = persons.map(p => p.id as string);
     if (personIds.length === 0) return [];
-    if (!resolver.motionColumn) {
+    if (resolver.via === 'filing-person') return capFanout(await filingsByAuthor(client, personIds), req);
+    if (!resolver.motionTag) {
       // lawyerRef/clerkRef/reporterRef 2-hop — #58.
       if (!resolver.personTag) return null;
       const caseIds = await resolvePersonTagFilter(personIds, resolver.personTag, client);
       return capFanout(caseIds, req);
     }
-    const motions = await client.motion.findMany({
-      where: { [resolver.motionColumn]: { in: personIds } },
-      select: { caseId: true },
-    });
-    return capFanout(uniqueNonNull(motions.map(m => m.caseId as string | null)), req);
+    return capFanout(await casesByPerson(client, resolver.motionTag, personIds), req);
   }
 
   // — 3-hop: case->judge|movant|respondent->attribute —
   if (path[0] === 'case' && path.length === 3) {
-    const motionCol = CASE_PERSON_HOPS[path[1]];
-    if (!motionCol) return null;
+    const motionTag = CASE_PERSON_HOPS[path[1]];
+    if (!motionTag) return null;
     const attr = PERSON_ATTRIBUTE_ALLOWLIST[path[2]];
     if (!attr) return null;
     const personWhere = buildScalarWhere(attr, cmp, value);
@@ -658,11 +714,7 @@ async function resolveOne(
     const persons = await client.person.findMany({ where: personWhere, select: { id: true } });
     const personIds = persons.map(p => p.id as string);
     if (personIds.length === 0) return [];
-    const motions = await client.motion.findMany({
-      where: { [motionCol]: { in: personIds } },
-      select: { caseId: true },
-    });
-    return capFanout(uniqueNonNull(motions.map(m => m.caseId as string | null)), req);
+    return capFanout(await casesByPerson(client, motionTag, personIds), req);
   }
 
   return null;
