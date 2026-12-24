@@ -1,7 +1,7 @@
 # Partial-index repair: the list, tested one by one
 
 **Status:** 13 defects fixed · 24 of 25 original documents cleared · 2 open · the two faults of 2026-12-24 are
-fixed and deployed · 1 new fault open (cut OCR answers)
+fixed and deployed · cut OCR answers: fixed in code, not deployed; about 100 older pages to repair
 **Dates:** 2026-09-15 (survey and repair) · 2026-09-16 (OCR truth-telling)
 
 Documents are identified by the first 8 characters of their UUID and a page
@@ -301,10 +301,32 @@ embedding did not fail: the pages had no text. Causes:
 Result on the server: 20 of the 26 pages have rows. Three are photos and three are blank or almost blank. No other row
 changed.
 
-**Open fault: the app takes a cut OCR answer as a full one.** The same picture of one page gave 38 characters, and 5,912
-an hour later. In a direct test, two pages came back short (1,243 and 2,465 characters) with no `done_reason`. Later full
-readings of these pages ended with `done_reason: stop` and had 3,776 and 5,882 characters. `ollama-ocr-engine.ts` does not read
-`done_reason`. It should ask again when the field is missing. No one has counted the older pages with a cut text.
+**Fixed in code (2026-12-24): the app took a cut OCR answer as a full one.** Ollama 0.34.0 and 0.34.1 can stop in the
+middle of a page and still answer 200, with `done: false`, no `done_reason` and only the first part of the text. The same
+image is cut at the same place each time, so the same request again does not help.
+
+- `ollama-ocr-engine.ts` now asks again with the image at 95 %, then 80 % width, then with the loop backups. On two real
+  cut pages, 95 % and 80 % read both in full. 60 % was cut on both, and `repeat_penalty` 1.3 on one.
+- If every try is cut, the longest part is kept and marked `truncated`. A cut table is never kept. The OCR cache does not
+  keep a cut page. An answer with `done_reason: length` is marked too.
+- Test: `ollama-ocr-cut-answer.test.ts`. Seven of its ten tests fail on the old code.
+- The three OCR servers now run Ollama 0.40.25, which reads both pages to the end. The old containers are kept, stopped,
+  as `ss-ocr-before-0.40.25`. The first model load in a new container takes 70 to 80 s.
+
+**Count of older pages (2026-12-24, read-only).** All 1,344 pages with OCR text were read again and compared with their
+index rows:
+
+| Result | Pages |
+|---|---|
+| Same text (85 % or more of the words found) | 945 |
+| Some difference | 171 |
+| Start found, end missing | 60 |
+| Much missing in another pattern | 43 |
+| Not comparable: the new reading looped, did not finish, or had under 40 words | 125 |
+
+So 103 pages miss much text. A cut answer is not proven as the cause for all of them: on 25 the stored text matches and
+then stops. A second OCR model read 26 of the 103 and confirmed at least half of the missing words on 17. The count did
+not cover text read from exhibit images as such, or pages with a text layer.
 
 Two repaired pages of the largest volume have about a quarter fewer different words than a direct reading. The cause is
 not known.
