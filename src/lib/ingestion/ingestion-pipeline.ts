@@ -30,6 +30,7 @@ import { READINESS_MODEL_VERSION } from './readiness/types';
 import { extractAnnotationsForDocument, PageAnnotation, buildAnnotationMarkers } from './annotation-extractor';
 import { detectTranscriptLines } from '../citations/line-number-detector';
 import { detectDraftStatus, recordStatusFromTags, type RecordStatus } from './draft-detector';
+import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -1922,6 +1923,20 @@ export class IngestionPipeline {
     const queue = new PQueue({ concurrency: effectiveConcurrency });
     const pageErrors: { pageNumber: number; error: Error }[] = [];
 
+    // Pages can share one image, such as a page background. Send it once. The OCR
+    // cache does not hold a rejected result. After an error the next page asks again.
+    const sharedCalls = new Map<string, Promise<OCRResult>>();
+    const recognizeShared = (worker: IOCREngine, buffer: Buffer): Promise<OCRResult> => {
+      const key = createHash('sha256').update(buffer).digest('hex');
+      let call = sharedCalls.get(key);
+      if (!call) {
+        call = worker.recognizeImage(buffer);
+        sharedCalls.set(key, call);
+        call.catch(() => sharedCalls.delete(key));
+      }
+      return call;
+    };
+
     if (documentId) {
       const detail = `OCR: 0/${preparedPages.length} pages`;
       if (heartbeat) this.updateHeartbeat(heartbeat, detail, 35);
@@ -1957,7 +1972,7 @@ export class IngestionPipeline {
         }
 
         try {
-          let ocrResult = await worker.recognizeImage(prepared.buffer);
+          let ocrResult = await (prepared.fromImage ? recognizeShared(worker, prepared.buffer) : worker.recognizeImage(prepared.buffer));
           let outcome = outcomeOf(ocrResult, MIN_OCR_TEXT_LENGTH);
 
           // The image gave no text. The rest of the page may: draw it, once.

@@ -125,6 +125,14 @@ describe('page OCR', () => {
     expect(result.ocrOutcomes?.pages).toEqual({ rejected: 1 });
   });
 
+  it('sends an image that several pages share once, also when OCR rejects it', async () => {
+    recognizeImage.mockResolvedValue(rejected);
+    const { result } = await ingest([textPage(1), scan(6), scan(7), scan(8), scan(9)]);
+    expect(inputs().filter(i => i === 'image')).toHaveLength(1);
+    expect(inputs().filter(i => i === 'render')).toHaveLength(4);
+    expect(result.ocrOutcomes?.pages).toEqual({ rejected: 4 });
+  });
+
   it('does not fail the document when only the second try fails', async () => {
     recognizeImage.mockResolvedValueOnce({ text: '', confidence: 0 }).mockRejectedValueOnce(new Error('server down'));
     const { result } = await ingest([textPage(1), scan(7)]);
