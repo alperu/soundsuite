@@ -96,6 +96,8 @@ export function asFilterError(error: unknown, filter?: Record<string, any>): unk
 export interface RowScope {
   /** Empty = every case. */
   caseIds: string[];
+  documentId?: string;
+  pages?: number[];
   recordStatus?: string;
 }
 
@@ -104,19 +106,23 @@ export interface RowScope {
  * parser, so the rows are checked too. Use it on the rows to return, never
  * inside a paged read: a shorter page would look like the end of the table.
  */
-export function keepInScope<T extends { metadata: { caseId?: string; recordStatus?: string } }>(
+export function keepInScope<T extends {
+  metadata: { caseId?: string; documentId?: string; pageNumber?: number; recordStatus?: string };
+}>(
   rows: T[],
   scope: RowScope,
 ): { rows: T[]; warning: string | null } {
   const inScope = rows.filter(({ metadata: m }) =>
     (scope.caseIds.length === 0 || m.caseId === undefined || scope.caseIds.includes(m.caseId)) &&
+    (!scope.documentId || m.documentId === scope.documentId) &&
+    (!scope.pages || scope.pages.includes(m.pageNumber ?? NaN)) &&
     ((scope.recordStatus !== 'filed' && scope.recordStatus !== 'draft') ||
       m.recordStatus === scope.recordStatus));
   const dropped = rows.length - inScope.length;
   return {
     rows: inScope,
     warning: dropped === 0 ? null :
-      `${dropped} rows were outside the case or the draft status you asked for, and were left ` +
-      'out. A clause in `whereClauses` let them through. Check it before you rely on this answer.',
+      `${dropped} rows were outside the scope you asked for (case, document, page or draft ` +
+      'status), and were left out. Check `whereClauses` before you rely on this answer.',
   };
 }

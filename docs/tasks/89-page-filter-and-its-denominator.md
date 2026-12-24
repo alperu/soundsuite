@@ -1,6 +1,6 @@
 # Ask about one page, and get an honest zero
 
-**Status:** Proposed · **Effort:** S–M · **Priority:** P0 · **Created:** 2026-12-24
+**Status:** Done 2026-12-24, not deployed · **Effort:** S–M · **Priority:** P0 · **Created:** 2026-12-24
 **Report:** [`REPORT-v18-citation-check-field-report.md`](../MCP-Improvements/REPORT-v18-citation-check-field-report.md), recommendation 2
 **Depends on:** [`87-cursor-fingerprint.md`](./87-cursor-fingerprint.md), [`88-where-clause-safety.md`](./88-where-clause-safety.md)
 
@@ -45,14 +45,17 @@ the filter covers. Give "nothing to search here" its own answer.
 
 | # | Item | Status |
 |---|---|---|
-| 0 | Now, before the code: put the syntax and its limits in `skills/soundsuite-mcp/SKILL.md:179`. | ☐ |
-| 1 | Add `documentId` and `pages` to the schema. `pages` needs a `documentId`. Each page is 1 or more. Limit the list length. | ☐ |
-| 2 | If the document does not exist, or is outside the case scope, return `INVALID_PARAMS`. | ☐ |
-| 3 | With any filter, count the chunks the filter covers, and name the filter in the sentence. | ☐ |
-| 4 | If that count is 0, say: "No indexed text for this document and page. Nothing was searched." Never use "proven" there. | ☐ |
-| 5 | Do the same for `whereClauses`. | ☐ |
-| 6 | Add the new fields to the cursor key (task 87). | ☐ |
-| 7 | Say in the description that `pages` is the PDF page, and that a phrase over a page break is not found. | ☐ |
+| 0 | Now, before the code: put the syntax and its limits in `skills/soundsuite-mcp/SKILL.md:179`. | Done. |
+| 1 | Add `documentId` and `pages` to the schema. `pages` needs a `documentId`. Each page is 1 or more. Limit the list length. | Done. 1 to 100 pages. |
+| 2 | If the document does not exist, or is outside the case scope, return `INVALID_PARAMS`. | Done. |
+| 3 | With any filter, count the chunks the filter covers, and name the filter in the sentence. | Done, from the same table version as the scan. The sentence is "proven absent from those N chunks only", with the name of the filter. |
+| 4 | If that count is 0, say: "No indexed text for this document and page. Nothing was searched." Never use "proven" there. | Done, before any search. When only some of the pages have no text, a warning names them. |
+| 5 | Do the same for `whereClauses`. | Done. |
+| 6 | Add the new fields to the cursor key (task 87). | Done. The order of the pages does not matter. |
+| 7 | Say in the description that `pages` is the PDF page, and that a phrase over a page break is not found. | Done. It also names a chunk break. |
+
+**Measured** on a copy of the local store (40,837 chunks): the count of what the filter covers takes about 18 ms for
+one document and about 50 ms for a filter that allows every chunk. A call with no filter does not do it.
 
 ## Risks
 

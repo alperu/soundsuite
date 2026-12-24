@@ -23,6 +23,10 @@ export interface ScanForPatternParams {
   caseId?: string;
   /** Subset scope — mutually exclusive with `caseId`. Becomes `case_id IN (…)`. */
   caseIds?: string[];
+  /** One document. The filter goes with the case scope, and never widens it. */
+  documentId?: string;
+  /** PDF pages of `documentId`. */
+  pages?: number[];
   limit?: number;
   /** Opaque page token returned as `nextCursor` by a previous call. */
   cursor?: string;
@@ -687,6 +691,8 @@ interface ScanCursor {
 interface ScanQueryIdentity {
   pattern: string;
   caseIds: string[];
+  documentId: string | null;
+  pages: number[];
   whereClauses: string[];
   mode: 'phrase' | 'keyword';
   linePermissive: boolean;
@@ -698,6 +704,7 @@ function cursorKey(q: ScanQueryIdentity): string {
   const identity: ScanQueryIdentity = {
     ...q,
     caseIds: [...q.caseIds].sort(),
+    pages: [...new Set(q.pages)].sort((a, b) => a - b),
     whereClauses: [...q.whereClauses].sort(),
   };
   return createHash('sha256').update(JSON.stringify(identity)).digest('base64url');
@@ -734,6 +741,18 @@ const SCAN_TIME_BUDGET_MS = 10_000;
 const SCAN_MAX_ROWS = 250_000;
 /** Largest page a caller may request. Beyond this, page with `cursor`. */
 const MAX_PAGE_LIMIT = 200;
+/** Most document pages one call may name. */
+const MAX_PAGES = 100;
+
+function invalidParams(message: string): Error {
+  const err: any = new Error(message);
+  err.code = 'INVALID_PARAMS';
+  return err;
+}
+
+function pageList(pages: number[]): string {
+  return `page${pages.length === 1 ? '' : 's'} ${pages.join(', ')}`;
+}
 
 export class ScanForPatternTool extends BaseMCPTool<
   ScanForPatternParams,
@@ -754,6 +773,9 @@ export class ScanForPatternTool extends BaseMCPTool<
         'case) or `caseIds` (a subset); unscoped spans every case. Scoping selects ' +
         'WHICH cases are searched — it does not raise the candidate pool, so exhaust ' +
         'a scoped search with `nextCursor` exactly as you would an unscoped one. ' +
+        'To ask whether a phrase is on a cited page, send `documentId` and `pages`. ' +
+        'Then a zero speaks for the chunks of those pages only, and "Nothing was ' +
+        'searched" means that they have no indexed text: it is not an absence. ' +
         'Absence of `nextCursor` means the answer is complete OVER THE INDEX — every ' +
         'indexed chunk in scope was considered, which is not the same as every document ' +
         'in the case (call corpus_status for that gap). It is complete for ' +
@@ -778,7 +800,7 @@ export class ScanForPatternTool extends BaseMCPTool<
         '`matchIn` says where the match is: "page" is document text; "context" is only the ' +
         'line the indexer added (case, filing type, summary) and is NOT on the page. Count ' +
         'only "page" rows as a quotation.',
-      version: '1.9.0',
+      version: '1.10.0',
       category: 'search',
       inputSchema: {
         type: 'object',
@@ -799,11 +821,30 @@ export class ScanForPatternTool extends BaseMCPTool<
             description:
               'Restrict the scan to a subset of cases (Case ids, from list_cases). Mutually exclusive with caseId. Selects which cases are searched; it does not raise the candidate pool.',
           },
+          documentId: {
+            type: 'string',
+            description:
+              'Search one document (the `documentId` of a result row). With a case scope, the ' +
+              'document must be in it.',
+          },
+          pages: {
+            type: 'array',
+            items: { type: 'integer' },
+            minItems: 1,
+            maxItems: MAX_PAGES,
+            description:
+              `Search only these pages of \`documentId\` (1 to ${MAX_PAGES} pages). This is the PDF page, ` +
+              'the `page` of a result row. The number printed on a transcript page can differ. A ' +
+              'phrase that runs over a page break or a chunk break is not found.',
+          },
           whereClauses: {
             type: 'array',
             items: { type: 'string' },
             description:
-              'Extra SQL-style filter clauses ANDed into the retrieval filter (advanced; used by the dashboard\'s scope chips).',
+              'More SQL filter clauses, joined with AND (advanced; the dashboard uses them). ' +
+              'Columns: document_id, page_number, case_id, filing_id, filing_type, document_type, ' +
+              'volume_number, record_status. Single quotes around text, none around numbers: ' +
+              'filing_type = \'motion\', page_number IN (2, 3). For a page, use `documentId` and `pages`.',
           },
           limit: {
             type: 'number',
@@ -851,6 +892,17 @@ export class ScanForPatternTool extends BaseMCPTool<
 
   validateParams(params: ScanForPatternParams): void {
     guardClauses(params.whereClauses);
+    const { documentId, pages } = params;
+    if (typeof documentId === 'string' && !documentId.trim()) {
+      throw invalidParams('documentId must not be empty');
+    }
+    if (pages) {
+      if (!documentId) throw invalidParams('pages needs a documentId: a page belongs to one document');
+      if (pages.length === 0 || pages.length > MAX_PAGES ||
+          pages.some((p) => !Number.isInteger(p) || p < 1)) {
+        throw invalidParams(`pages must be 1 to ${MAX_PAGES} whole numbers, each 1 or more`);
+      }
+    }
     if (!params.pattern || typeof params.pattern !== 'string') {
       const err: any = new Error('Missing or invalid pattern parameter');
       err.code = 'INVALID_PARAMS';
@@ -949,6 +1001,8 @@ export class ScanForPatternTool extends BaseMCPTool<
     _config: ToolConfigEntry,
   ): Promise<ScanForPatternResult> {
     const { pattern, whereClauses } = params;
+    const documentId = params.documentId || undefined;
+    const pages = params.pages?.length ? [...new Set(params.pages)].sort((a, b) => a - b) : undefined;
     const limit = Math.max(1, Math.min(params.limit ?? 10, MAX_PAGE_LIMIT));
     const warnings: string[] = [];
     const mode: 'phrase' | 'keyword' = params.mode === 'keyword' ? 'keyword' : 'phrase';
@@ -962,6 +1016,16 @@ export class ScanForPatternTool extends BaseMCPTool<
     // Single-case metadata lookups below still key off one id.
     const caseId = scope.caseId;
 
+    if (documentId) {
+      const owner = await context.database.document.findUnique({
+        where: { id: documentId }, select: { caseId: true },
+      });
+      if (!owner) throw invalidParams(`document not found: "${documentId}"`);
+      if (scopeIds.length > 0 && !scopeIds.includes(owner.caseId)) {
+        throw invalidParams(`document "${documentId}" is not in the case you asked for`);
+      }
+    }
+
     context.logger.info('Handling scan_for_pattern', { pattern, caseCount: scopeIds.length, limit });
 
     // Resume a previous page. A cursor minted for a different query would
@@ -969,6 +1033,8 @@ export class ScanForPatternTool extends BaseMCPTool<
     const queryKey = cursorKey({
       pattern,
       caseIds: scopeIds,
+      documentId: documentId ?? null,
+      pages: pages ?? [],
       whereClauses: whereClauses ?? [],
       mode,
       linePermissive,
@@ -1129,6 +1195,40 @@ export class ScanForPatternTool extends BaseMCPTool<
     if (whereClauses && whereClauses.length > 0) {
       filter = { ...(filter ?? {}), _rawWhere: [...whereClauses] };
     }
+    if (documentId) filter = { ...(filter ?? {}), documentId, ...(pages ? { pages } : {}) };
+
+    // ── What a filter covers (docs/tasks/89) ──────────────────────────────
+    // The corpus denominator counts whole cases. With a filter, a zero speaks
+    // for the chunks that the filter allows, and for no others.
+    const filterName = [
+      ...(documentId ? [pages ? `${pageList(pages)} of this document` : 'this document'] : []),
+      ...(whereClauses?.length ? ['`whereClauses`'] : []),
+    ].join(' and ');
+    const chunkPages = filterName && !cursor ? await store?.chunkPages?.(filter!) : undefined;
+    /** Chunks the filter allows. `undefined`: no filter, or the count is not known. */
+    const covered = chunkPages?.length;
+
+    if (covered === 0) {
+      const where = whereClauses?.length
+        ? `that ${filterName} allow${documentId ? '' : 's'}`
+        : `for this document${pages ? ' and page' : ''}`;
+      warnings.push(
+        `No indexed text ${where}. Nothing was searched. This is not an absence: the page may ` +
+        'have no OCR text, or the document may not be indexed.',
+      );
+      return { results: [], strategy: 'full-scan', scanned: 0, warnings };
+    }
+    const emptyPages = chunkPages && pages ? pages.filter((p) => !chunkPages.includes(p)) : [];
+    if (emptyPages.length > 0) {
+      const list = pageList(emptyPages);
+      warnings.push(
+        `${list[0].toUpperCase()}${list.slice(1)} ${emptyPages.length === 1 ? 'has' : 'have'} no indexed ` +
+        'text, so nothing was searched there. This answer does not speak for it.',
+      );
+    }
+    const filteredAbsence =
+      `proven absent from those ${covered?.toLocaleString('en-US')} chunks only (${filterName}). ` +
+      'The other chunks were not searched';
 
     let strategy: ScanStrategy = 'fts+regex';
     let matchedResults: SearchResultRow[] = [];
@@ -1163,13 +1263,21 @@ export class ScanForPatternTool extends BaseMCPTool<
 
       const denominator = await getCorpusDenominator(context, scopeIds);
       const read = scan.scanned.toLocaleString('en-US');
+      if (covered !== undefined && scan.scanned >= covered) {
+        const inScope = denominator?.indexedChunks?.toLocaleString('en-US');
+        warnings.push(
+          `The scan read ${read}${inScope ? ` of the ${inScope}` : ''} chunks in scope, all that the ` +
+          `filter allows, and matched nothing: ${filteredAbsence}.`,
+        );
+        return;
+      }
       const missing = (denominator?.indexedChunks ?? 0) - scan.scanned;
       if (missing > 0) {
         const inScope = denominator!.indexedChunks!.toLocaleString('en-US');
         warnings.push(
-          whereClauses && whereClauses.length > 0
-            ? `The scan read the ${read} of the ${inScope} chunks in scope that ` +
-              '`whereClauses` allow, and matched nothing. The other chunks were not searched.'
+          filterName
+            ? `The scan read ${read} of the ${inScope} chunks in scope with a filter ` +
+              `(${filterName}), and matched nothing. The other chunks were not searched.`
             : `The scan read ${read} chunks and matched nothing, but the index holds ${inScope} ` +
               `in scope: ${missing.toLocaleString('en-US')} chunks were not read. This is not ` +
               'proof of absence. Run the scan again.',
@@ -1314,21 +1422,23 @@ export class ScanForPatternTool extends BaseMCPTool<
         // A superset pool that was never truncated: whatever the regex rejected,
         // nothing outside the pool could have satisfied it either.
         const provenAbsence =
-          coveredKeywordSet && !poolCapped && !willEscalate && unindexed === 0;
+          coveredKeywordSet && !poolCapped && !willEscalate && unindexed === 0 &&
+          (!filterName || covered !== undefined);
+        const absenceClause = async () => (filterName
+          ? filteredAbsence
+          : provenAbsenceClause(await getCorpusDenominator(context, scopeIds)));
 
         if (searchResults.length === 0) {
           // The denominator is read only when a proven claim is about to be
           // made, and only then — it costs a grouped count plus one vector
           // count, cached for the paging window.
-          const clause = provenAbsence
-            ? provenAbsenceClause(await getCorpusDenominator(context, scopeIds))
-            : '';
+          const clause = provenAbsence ? await absenceClause() : '';
           warnings.push(
             provenAbsence
               ? `Keyword recall returned no candidates for [${ftsKeywords.join(', ')}]. ` +
                 'Every branch of this pattern contributes a keyword the index can match and ' +
                 'the candidate pool was not capped, so this answer is exhaustive over the ' +
-                `index: ${clause}.`
+                `${filterName ? 'chunks that the filter allows' : 'index'}: ${clause}.`
               : `Keyword recall returned no candidates for [${ftsKeywords.join(', ')}]. ` +
                 'This is keyword recall, not an exhaustive scan — absence here is not proof of absence.',
           );
@@ -1341,14 +1451,12 @@ export class ScanForPatternTool extends BaseMCPTool<
             pattern: pattern.slice(0, 120),
             ftsCandidates: searchResults.length,
           });
-          const clause = provenAbsence
-            ? provenAbsenceClause(await getCorpusDenominator(context, scopeIds))
-            : '';
+          const clause = provenAbsence ? await absenceClause() : '';
           warnings.push(
             provenAbsence
               ? `Keyword recall returned ${searchResults.length} candidates over a keyword set ` +
                 'the index fully covers, and none matched the regex. The pool was not capped, ' +
-                `so this answer is exhaustive over the index: ${clause}.`
+                `so this answer is exhaustive over the ${filterName ? 'chunks that the filter allows' : 'index'}: ${clause}.`
               : `Keyword recall returned ${searchResults.length} candidates but none matched the ` +
                 'regex. Matches elsewhere in the corpus would not be reached by this strategy.',
           );
@@ -1425,7 +1533,7 @@ export class ScanForPatternTool extends BaseMCPTool<
 
     // Take only the requested page
     const { rows: limitedResults, warning: outOfScope } = keepInScope(
-      matchedResults.slice(0, limit), { caseIds: scopeIds },
+      matchedResults.slice(0, limit), { caseIds: scopeIds, documentId, pages },
     );
     if (outOfScope) warnings.push(outOfScope);
 

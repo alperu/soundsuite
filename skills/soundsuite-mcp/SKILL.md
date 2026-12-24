@@ -181,8 +181,25 @@ cap; results paginate via `nextCursor`.
   mode: "phrase" | "keyword",   // default "phrase" — rows are VERIFIED against the pattern
   linePermissive: true,          // default true  — a phrase may match across a printed line number
   fold: true,                    // default true  — quotes, dashes and diacritics folded before comparing
-  limit, caseId, caseIds, cursor, whereClauses }
+  limit, caseId, caseIds, cursor, documentId, pages, whereClauses }
 ```
+
+**Is this phrase on that page?** Send `documentId` and `pages`:
+
+```jsonc
+{ pattern: "…", documentId: "<documentId of a row>", pages: [2, 3] }   // 1 to 100 pages
+```
+
+- `pages` is the PDF page, the `page` of a row. The number printed on a transcript page can differ.
+- A zero then speaks for those pages only: *"proven absent from those 3 chunks only"*.
+- *"Nothing was searched"* means that the page has no indexed text. **It is not an absence.** The page
+  may have no OCR text, or the document may not be indexed.
+- A phrase that runs over a page break or a chunk break is not found. Read the page before you say no.
+
+`whereClauses` is for other filters. Put single quotes around text and none around numbers:
+`["filing_type = 'motion'", "volume_number IN (2, 3)"]`. A clause that is not valid gives
+`INVALID_PARAMS` and the list of columns. On a server older than `scan_for_pattern` 1.10.0, use
+`["document_id = '<id>'", "page_number IN (2, 3)"]`, and do not trust "proven absent" with a filter.
 
 **Rows are verified by default.** A plain multi-word phrase used to return unverified BM25
 rows — rows that did not contain the phrase, with empty `warnings`. It now post-filters on
@@ -267,7 +284,8 @@ reason to state it — one source of truth, never two.
 
 The `scanned` count is quoted **alongside** the denominator. If the scan read fewer chunks than the
 index holds, there is no "proven" claim, and the warning says how many chunks were not read. With
-`whereClauses` it says how many chunks the clauses allow, and claims nothing about the others.
+a filter (`documentId`, `pages`, `whereClauses`) the claim is for the chunks that the filter allows, and
+for no others.
 
 **If `warnings[]` says that the table changed since the page before,** rows may repeat or be missing
 across pages. Start again without `cursor` when the count matters.

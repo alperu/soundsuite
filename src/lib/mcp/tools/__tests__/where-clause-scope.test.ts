@@ -114,7 +114,7 @@ describe.each(PATHS)('scan_for_pattern, %s', (_name, pattern) => {
     };
     const res: any = await scan({ pattern, caseId: 'case-b' }, { vectorStore: leaky });
     expect(rowsOf(res)).toEqual(['doc-b:2', 'doc-b:3', 'doc-b:4']);
-    expect(res.data.warnings.join(' ')).toMatch(/6 rows were outside the case/);
+    expect(res.data.warnings.join(' ')).toMatch(/6 rows were outside the scope/);
   });
 });
 
@@ -144,7 +144,7 @@ describe('query_case_knowledge', () => {
     const leaky = { search: (q: any) => real.store.search({ ...q, filter: undefined }) };
     const res: any = await ask({ recordStatus: 'filed', caseId: 'case-a' }, { vectorStore: leaky });
     expect(rowsOf(res)).toEqual(['doc-a:2', 'doc-a:3', 'doc-a:4']);
-    expect(res.data.warnings.join(' ')).toMatch(/6 rows were outside the case/);
+    expect(res.data.warnings.join(' ')).toMatch(/6 rows were outside the scope/);
   });
 
   // The dashboard's filter syntax, through the parser and the store.

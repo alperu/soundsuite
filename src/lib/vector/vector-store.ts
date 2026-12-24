@@ -595,6 +595,19 @@ export class VectorStore {
     }));
   }
 
+  /** The page of each chunk that the filter allows. Its length is the chunk count. */
+  async chunkPages(filter: Record<string, any>): Promise<number[]> {
+    if (!this.table) return [];
+    await this.refresh();
+    try {
+      const rows = await this.table
+        .query().select(['page_number']).where(this.buildWhereClause(filter)).toArray();
+      return rows.map((row: any) => row.page_number);
+    } catch (error) {
+      throw asFilterError(error, filter);
+    }
+  }
+
   /**
    * Refuse a write whose vectors do not match the table's vector column.
    *
@@ -1102,6 +1115,10 @@ export class VectorStore {
 
     if (filter.documentId) {
       conditions.push(`document_id = ${sqlText(filter.documentId)}`);
+    }
+
+    if (Array.isArray(filter.pages) && filter.pages.length > 0) {
+      conditions.push(`page_number IN (${filter.pages.map(Number).join(', ')})`);
     }
 
     if (filter.isExhibit !== undefined) {
