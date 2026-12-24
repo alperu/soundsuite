@@ -138,3 +138,11 @@ one.
 - A page that genuinely produces no chunk is reported as such, terminally, on
   the first attempt rather than the third.
 - No page appears in both the "given up on" and "will be retried" lists.
+
+## Amendment 2026-12-24 — fixed for empty pages, open for the rest
+
+- The code now has a fallback for a page that gives no chunk
+  (`src/lib/ingestion/structured-chunker.ts:315-330`). The status line at the top is out of date for that case.
+- The fallback does not run when the page gave any chunk. Headings and figure text are still lost there. See
+  [task 93](./93-chunker-drops-page-text.md).
+- The other fixes in this file were not checked again.

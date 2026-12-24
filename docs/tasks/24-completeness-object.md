@@ -309,3 +309,16 @@ the reason a structured field is necessary but not sufficient.
 - [`23-corpus-status-and-denominators.md`](./23-corpus-status-and-denominators.md) — supplies the denominators
 - [`22-rerank-observability.md`](./22-rerank-observability.md) — supplies `rerankApplied`
 - [`21-chunk-overlap-defect.md`](./21-chunk-overlap-defect.md) — the caveat this object must carry
+
+## Amendment 2026-12-24 — pages, filters and true completeness
+
+From the citation-check field report (v18). The object must not repeat claims that are now known to be unsafe.
+
+- `exhaustiveOverIndex` is `false` when the scan read fewer chunks than the count
+  ([83](./83-search-the-current-table.md)), when rows are outside the keyword index
+  ([84](./84-keyword-index-coverage.md)), or when a branch is not covered ([86](./86-false-proven-absence.md)).
+- Name the filter. With a page or document filter, count only what the filter covers. Zero chunks is "nothing was
+  searched", not absence ([89](./89-page-filter-and-its-denominator.md)).
+- Add the page figures from [96](./96-page-coverage.md).
+- Return the object on every answer, with or without rows.
+- A phrase that crosses two chunks or two pages is not found, even by a complete scan. Say so.

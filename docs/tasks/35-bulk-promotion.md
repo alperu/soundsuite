@@ -124,3 +124,19 @@ governs, rather than here.
 - [`21-chunk-overlap-defect.md`](./21-chunk-overlap-defect.md) — must land first
 - [`20-measure-chunk-overlap.md`](./20-measure-chunk-overlap.md) — the measurement method to re-run
 - [`36-reparse-pre-structure-documents.md`](./36-reparse-pre-structure-documents.md) — follows this
+
+## Amendment 2026-12-24 — briefs first, with no new code
+
+From the citation-check field report (v18), recommendation 8.
+
+- **Coverage now:** 99 of 437 documents are indexed on the served store, and 338 are `DISCOVERED`. The report
+  saw 96 of 403 on 2026-12-19.
+- **What to index first:** the briefs of both sides, and supplemental clerk's records. The report could not check
+  citations to two such sources.
+- **How:** the bulk tool selects by case and age only (`src/lib/ingestion/promotion.ts:142-147`). The parse route
+  already takes chosen files and queues them (`src/app/api/cases/[id]/parse/route.ts:60-129`). It sets the filing
+  and type from the file name, so review the types after. This is a runbook step. It needs the user's approval.
+- **Trade-off for the user:** [task 93](./93-chunker-drops-page-text.md) fixes text that the chunker drops.
+  Documents indexed before that fix need a second index to gain the text. Indexing now gives answers sooner.
+- After each wave, record page coverage too, once [task 96](./96-page-coverage.md) ships. A document count does not
+  show missing pages.

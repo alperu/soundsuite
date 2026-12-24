@@ -243,3 +243,20 @@ asserts only on shape.
    zero-vector guard has **no test covering it**. Verified by reasoning and
    against the live corpus, not by a green suite.
 5. `9eb1600e` completed: 420 missing → 12 (1205/1220 indexed).
+
+## Amendment 2026-12-24 — a repair can remove good rows
+
+**Diagnosed, not verified.** Read in code; no repair was run. All lines are in
+`src/app/api/documents/[id]/reindex-pages/route.ts`.
+
+| Fault | Where |
+|---|---|
+| The repair deletes every row of a page, exhibit rows too | `:571` |
+| It works out exhibit ranges from the requested pages only, so a range that starts earlier is missed | `:469-478` |
+| It does not limit the new exhibit rows to the requested pages, so other pages can get double rows | `:481-501` |
+| The new rows have no `recordStatus` and no summary. An empty status passes the "not a draft" filter (`src/lib/vector/vector-store.ts:322-323`, `:1038-1039`) | `:500-511` |
+
+**Work:** load the ranges for the whole document, limit new rows to the requested pages, and set `recordStatus`.
+
+**Acceptance:** repair one page in the middle of a synthetic exhibit range, in a draft document. The page keeps its
+exhibit text, no other page gains rows, and the new rows are marked as draft.

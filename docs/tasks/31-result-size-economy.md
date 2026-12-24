@@ -1,6 +1,6 @@
 # Result-size economy — a `fields` projection and a count-only summary
 
-**Status:** Proposed — **diagnosed, not verified** · **Effort:** S · **Priority:** P2 · **Created:** 2026-09-08
+**Status:** Proposed — **diagnosed, not verified** · **Effort:** S · **Priority:** P1 · **Created:** 2026-09-08
 **Report:** [`../MCP-Improvements/REPORT-v12-mcp-surface-for-fast-correct-answers.md`](../MCP-Improvements/REPORT-v12-mcp-surface-for-fast-correct-answers.md) §3c
 
 > **Provenance.** Code citations read from source. v12's stated *reason* for this item is **wrong** —
@@ -118,3 +118,23 @@ server already knows the total on the full-scan path; the caller currently recon
 - `src/lib/mcp/tools/scan-for-pattern.ts:663-724, 1216, 1323, 1344-1352`
 - `src/lib/mcp/tools/query-case-knowledge.ts:104-167`
 - [`24-completeness-object.md`](./24-completeness-object.md) — the fields projection must never trim
+
+## Amendment 2026-12-24 — field measurements, one way to ask for less
+
+From the citation-check field report (v18). Priority goes from P2 to P1.
+
+- **Measured in the field:** 40 rows were 70 KB, 60 rows were 108 KB, and 99 rows were 122 KB. All three went
+  over the client's limit. The largest row was 4.3 KB.
+- **Drop item 1.** Build one selector: `fields` plus `snippetChars`. Do not add `compact: true` beside it.
+- **Text is only part of a row.** In a local copy, the median chunk text is 398 characters and the 90th
+  percentile is 1,025. Measure a projected row before you promise a size.
+- **Never cut** `warnings`, `nextCursor`, the denominator, the draft mark, or `matchIn`
+  ([task 85](./85-scan-matches-added-text.md)).
+- The dashboard reads the full text (`src/app/api/search/ai/route.ts:185-188`,
+  `src/lib/search/deep-search.ts:704`). Keep today's row as the default.
+- The bridge sends each result twice, as text and as structured content
+  (`scripts/mcp-bridge/bridge.mjs:289-297`). Whether a client counts both is not verified.
+- **Current lines** in `scan-for-pattern.ts`: schema `670-731`, row fields `1362-1389`, return `1405-1413`.
+
+**Acceptance to add:** 99 synthetic rows with `fields: ['document','page','match']` hold no full text, and still
+carry every field in the "never cut" list. Today it fails: there is no such parameter.

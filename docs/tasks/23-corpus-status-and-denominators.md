@@ -200,3 +200,9 @@ plus `filing-types.lance`. Only `chunks` is the corpus. Do not glob.
 - [`24-completeness-object.md`](./24-completeness-object.md) — where the denominator is surfaced
 - [`21-chunk-overlap-defect.md`](./21-chunk-overlap-defect.md) — the other correctness floor under
   every negative finding
+
+## Amendment 2026-12-24 — status and what is left
+
+- Items 1 to 7 are implemented. The status line at the top, and the open boxes for 1 to 4 and 7, are out of date.
+- Page figures move to [task 96](./96-page-coverage.md). So does the count of `FIXING_PARTIAL` documents.
+- The denominator ignores filters. [Task 89](./89-page-filter-and-its-denominator.md) covers that.

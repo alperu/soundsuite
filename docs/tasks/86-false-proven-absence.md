@@ -1,0 +1,65 @@
+# "Proven absent" for text that is in the index
+
+**Status:** Proposed · **Effort:** S · **Priority:** P0 · **Created:** 2026-12-24
+**Report:** [`REPORT-v18-citation-check-field-report.md`](../MCP-Improvements/REPORT-v18-citation-check-field-report.md)
+**Depends on:** nothing. Tests must use a fully indexed table (see [task 84](./84-keyword-index-coverage.md))
+
+Field names and code citations only. No case data. Examples are invented.
+
+## Problem
+
+The scan can say "proven absent" and be wrong, even when the index is healthy. Tasks
+[14](./14-alternation-recall-and-speaker-attribution.md) and
+[15](./15-branch-coverage-generalisation.md) set the rule for "proven". Two cases get past it:
+
+1. **A word inside a longer token.** The text holds `lanternlight`, or a joined OCR word such as `thelantern`.
+   Keyword search looks for whole tokens. A plain plural is safe: the index stems `lanterns` to `lantern`.
+2. **A word whose stem is a stopword.** The index turns `willing` into `will`, then drops it. The tool
+   compares the full word with its stopword list, so it thinks the index can find it.
+
+Verified on synthetic data: `lantern|quartz` and `\bwilling\b|\bzircon\b` returned 0 rows and "proven
+absent", with the text in the table. `\bwills\b|\bquartz\b` lost a row with no warning.
+
+## What we have
+
+| Fact | Where |
+|---|---|
+| The stopword list is compared with the word as written | `src/lib/mcp/tools/scan-for-pattern.ts:228-238` |
+| The index is built with stemming | `src/lib/vector/vector-store.ts:257` |
+| "Proven" needs a covered keyword set and an uncapped pool | `scan-for-pattern.ts:982-983`, `:1144` |
+| The zero-row rescue skips patterns with `\|` or a space | `scan-for-pattern.ts:984` |
+
+## Approach
+
+First stop the false claim. Then decide how much more to scan.
+
+A branch counts as covered only if its keyword has `\b` on both sides, its stem is not a stopword, and the
+word is not too long for the index. A 45-character word was not findable in a test table.
+
+## Work
+
+| # | Item | Status |
+|---|---|---|
+| 1 | If a branch is not covered by the rule above, do not say "proven". Warn, and name the branch. | ☐ |
+| 2 | Stem the word before the stopword check, with the same rules as the index. If that is not possible, treat a stopword plus a common ending as not findable. | ☐ |
+| 3 | Apply the warning to answers with rows too. A lost branch is silent today. | ☐ |
+| 4 | **Decision:** run a full scan for such patterns? It is right for MCP callers. It also slows `GET /api/search/pattern`, which sends the user's raw text. | ☐ |
+
+## Risks
+
+- Do not fix this by adding a few words to the list. The set of such words has no end.
+- The dashboard sends `\bword\b` (`src/app/api/search/ai/route.ts:165`,
+  `src/lib/search/deep-search.ts:687`), so ordinary words stay on the fast path.
+
+## Acceptance
+
+| Check | Expected | Today |
+|---|---|---|
+| The text holds only `lanternlight`. Scan `lantern\|quartz` | The row, or no "proven" | Fails. Do not use `lanterns`: it passes today |
+| One row holds `wills`, another `quartz`. Scan `\bwills\b\|\bquartz\b` | Both rows, or a warning that names the branch | Fails |
+| An alternation of ordinary words, each with `\b` on both sides | No full scan | Passes; must stay so |
+
+## Out of scope
+
+- Counts from the local copy for this fault. That table also has the loss in task 84, so they prove
+  nothing here.

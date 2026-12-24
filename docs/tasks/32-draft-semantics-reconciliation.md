@@ -140,3 +140,12 @@ explicit rather than fixing each case ad hoc.
 
 - `src/lib/mcp/tools/__tests__/query-case-knowledge-draft.test.ts` — asserts draft/`recordStatus` labelling
 - [`22-rerank-observability.md`](./22-rerank-observability.md), [`24-completeness-object.md`](./24-completeness-object.md), [`28-server-side-speaker-attribution.md`](./28-server-side-speaker-attribution.md) — the same qualified-name discipline
+
+## Amendment 2026-12-24 — scan rows have no draft mark
+
+`scan_for_pattern` returns no `recordStatus` and no draft mark (`src/lib/mcp/tools/scan-for-pattern.ts:1362-1389`).
+A caller can cite a draft as a filed document. `get_chunk_context` does return the status.
+
+**Work:** add `recordStatus` to each scan row, and `containsDraft` to the result.
+
+**Acceptance:** a scan that hits one synthetic draft and one filed document marks only the draft. Today it fails.

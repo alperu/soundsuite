@@ -1,0 +1,73 @@
+# Lock RR and CR citations with tests, and fix the two that are wrong
+
+**Status:** Proposed · **Effort:** S · **Priority:** P0 · **Created:** 2026-12-24
+**Report:** [`REPORT-v18-citation-check-field-report.md`](../MCP-Improvements/REPORT-v18-citation-check-field-report.md)
+**Depends on:** nothing. **Do this before any other task in 83–100.**
+
+Counts, field names and code citations only. No case data. Examples are invented.
+
+## Rule
+
+The user said it on 2026-12-24: **we cannot break RR and CR citations.** No task may change a correct record
+citation. This task makes a test say so.
+
+## Problem
+
+Nothing protects the citations today. No test imports the formatter or the line-number detector. A change to
+either could put wrong citations in a brief, and every test would still pass.
+
+Two forms are already wrong:
+
+1. **The scan drops "Supp."** `scan_for_pattern` does not pass the supplemental fields to the formatter. It
+   cites `CR 20` where the other two tools cite `Supp. CR 20`. That names a different record. The server
+   holds 11 supplemental records: 1 clerk's and 10 reporter's.
+2. **A page number becomes a line.** On page 7, text that starts with a lone `7` is cited as `RR 7:7`. Ingest
+   rejects this. The three tools do not.
+
+## What we have
+
+| Fact | Where |
+|---|---|
+| One formatter makes every RR and CR citation | `src/lib/citations/citation-formatter.ts:77-150` |
+| The scan builds its input without the supplemental fields | `src/lib/mcp/tools/scan-for-pattern.ts:1336-1343` |
+| The other two tools pass them | `src/lib/mcp/tools/query-case-knowledge.ts:725-726`, `get-chunk-context.ts:521-522` |
+| Ingest rejects a line that only repeats the page number | `src/lib/ingestion/ingestion-pipeline.ts:1109-1123` |
+| The three tools work the line out again, without that check | `scan-for-pattern.ts:1352-1356`, `query-case-knowledge.ts:737-739`, `get-chunk-context.ts:531-533` |
+
+Verified by running the real formatter and detector on synthetic input.
+
+## Work
+
+| # | Item | Status |
+|---|---|---|
+| 1 | Golden tests for the formatter: CR and RR, one volume and many, first and second supplement, one line, a line range, no lines, with and without a case number. | ☐ |
+| 2 | Tests for the line detector: each of its three strategies, one lone number, and no numbers. | ☐ |
+| 3 | One synthetic row through all three tools. The three citations must be equal. | ☐ |
+| 4 | Move the citation input into one shared function. All three tools use it. That fixes "Supp.". | ☐ |
+| 5 | Put the page-number check in that function. This is item 1 of [task 98](./98-transcript-lines.md). | ☐ |
+| 6 | Outside the repo: a script that saves `chunkId`, citation and page for every RR and CR row, before and after a change, and reports only the counts that differ. | ☐ |
+
+Write items 1 to 3 first, against today's code. Only the "Supp." and page-number rows may fail.
+
+## How the other tasks use this
+
+- **Search and tool tasks (83–92, 99, 100):** the golden tests must pass unchanged.
+- **Tasks that change chunks or text (93, 94, 95, 21, 36, 52):** also run item 6 on a copy of the store. Chunk
+  ids can change after a new parse, so compare by document, page and text. A page number must never change. A
+  line may appear, or go away when it was false. Read every other difference by eye.
+- **Tasks that change a filing's type (82):** the type decides CR or RR. Add one test for it.
+
+## Acceptance
+
+| Check | Expected | Today |
+|---|---|---|
+| Supplemental clerk's record, page 20, through the scan | `Supp. CR 20` | Fails: `CR 20` |
+| Second supplement, page 20, through the scan | `2nd Supp. CR 20` | Fails: `CR 20` |
+| Reporter's record, page 7, text starts with a lone `7` | `RR 7` | Fails: `RR 7:7` |
+| Reporter's record, volume 2 of 3, page 23, lines 10 to 14 | `2 RR 23:10-14` | Passes; no test |
+| The same row through all three tools | Equal | Fails for a supplement |
+
+## Out of scope
+
+- The printed transcript page. Task 98, items 5 and 6, checks whether it differs from the PDF page.
+- New citation styles.

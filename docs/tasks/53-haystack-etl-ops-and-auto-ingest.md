@@ -125,3 +125,14 @@ write helpers are mocked in the auto-ingest suite; the folder is a temp dir.
 - **Long-running plan calls**: `ssAutoIngestPlan` is synchronous; a 400-file folder is minutes.
   The job-handle convention (plan §13.2) is still undecided.
 - **CLAUDE.md / AGENTS.md** already describe `DISCOVERED` correctly; nothing to fix there.
+
+### Amendment, 2026-12-24
+
+- **Person resolution** now has a home: [task 78](./78-tag-fill-proposes-filed-by.md). The stored
+  `ssEtl.author` text becomes a proposal for `authoredBy`, and a person must accept it. `ssEtl.filedBy`
+  stays a side word and evidence only. It is never turned into a person.
+- **No bulk move of old text.** The local data has 0 Motion or attachment rows with `ssEtl`. Count them
+  on the server, read-only, before task 78 starts.
+- **"Refuse when the slot holds a human value"**: tags do not record who set them, so nobody can test
+  this yet. [Task 75](./75-refuse-a-stale-apply.md) is the first step for tag-fill: it refuses a write
+  when the value changed after the scan. `ssLinkConfirm` should use the same check.

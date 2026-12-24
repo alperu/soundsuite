@@ -190,3 +190,16 @@ is no longer a blocker for it, only for trusting the 4 partially-reindexed docum
 | Re-measurement | zero-overlap fraction reported, using the task 20 method |
 | `chunk_index` gaps | explained, or raised as their own defect |
 | Retrieval quality | measured before and after on a fixed query set |
+
+## Amendment 2026-12-24 — the structured chunker has no overlap
+
+From the check of the citation field report (v18).
+
+- `StructuredChunker` adds no overlap at all (`src/lib/ingestion/structured-chunker.ts:200-203`).
+- No chunk crosses a page, in either chunker. Overlap inside a page cannot help a quote over a page break.
+- In a local copy, one chunk held 66.0% of sampled 15-word quotes from clerk's records (n = 1,605). Joining the
+  chunks of the page added 8.7 points. For transcripts it was 83.3% and 3.5 points (n = 1,110).
+- [Task 90](./90-shared-quote-and-page-text.md) joins chunks when a quote is checked. That needs no re-index. Overlap
+  still matters for ordinary search.
+- Measure overlap again without the added `[Case | Filing | Summary]` line. The line repeats in each chunk and can
+  look like overlap.
