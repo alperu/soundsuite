@@ -34,6 +34,7 @@
 
 import { BaseMCPTool } from './base-tool';
 import { lancedbPath } from '@/lib/profiles';
+import { readKeywordIndexRows } from '../../vector/keyword-index';
 import {
   ToolMetadata,
   ToolExecutionContext,
@@ -84,6 +85,12 @@ export interface CorpusStatusResult {
     total: number | null;
     /** Why `total` is null. Absent when the count succeeded. */
     unavailableReason?: string;
+    /**
+     * Chunks in and outside the keyword index. A keyword search may miss
+     * matches in the ones outside (docs/tasks/84). Absent when unknown.
+     */
+    inKeywordIndex?: number;
+    notInKeywordIndex?: number;
   };
   cases: CorpusStatusCaseRow[];
   ingest: {
@@ -118,8 +125,8 @@ export class CorpusStatusTool extends BaseMCPTool<CorpusStatusParams, CorpusStat
       displayName: 'Corpus Status',
       description:
         'How much of the corpus is actually searchable: documents total vs indexed, ' +
-        'broken down by observed status and by case, plus the corpus chunk count and ' +
-        'the last completed ingest run. Call this before relying on any negative finding — ' +
+        'broken down by observed status and by case, plus the corpus chunk count, how many ' +
+        'chunks the keyword index covers, and the last completed ingest run. Call this before relying on any negative finding — ' +
         'a scan proves absence from the INDEX, and this is the denominator that makes ' +
         'such a claim meaningful. Coverage varies sharply per case, so read the per-case ' +
         'figure for the case you are scoped to, not the corpus average. Read-only, no LLM.',
@@ -298,7 +305,14 @@ async function countChunks(
       }
     }
 
-    return { summary: { total }, total };
+    const index = await readKeywordIndexRows(table).catch(() => null);
+    return {
+      summary: {
+        total,
+        ...(index ? { inKeywordIndex: index.indexed, notInKeywordIndex: index.unindexed } : {}),
+      },
+      total,
+    };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     context.logger.warn('corpus_status could not count chunks', { reason });

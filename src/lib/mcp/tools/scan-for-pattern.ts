@@ -5,7 +5,8 @@ import {
   ToolExecutionContext,
   ToolConfigEntry,
 } from '../tool-types';
-import { SearchQuery, SearchResult, MatchQuery, Operator } from '../../vector/vector-store';
+import { SearchQuery, SearchResult, MatchQuery, Operator, type VectorStore } from '../../vector/vector-store';
+import { keywordIndexGap } from '../../vector/keyword-index';
 import { splitContextLine } from '../../ingestion/context-line';
 import { buildRecordCitationInput } from '../../citations/record-citation-input';
 import { attachMotionIds } from '../motion-resolution';
@@ -673,6 +674,8 @@ interface ScanCursor {
   o: number;
   /** Query fingerprint — a cursor from another query must not silently page. */
   p: string;
+  /** Table version the page read. Rows can move when it changes (docs/tasks/83). */
+  v?: number;
 }
 
 /**
@@ -715,6 +718,10 @@ function decodeCursor(raw: string): ScanCursor | null {
   }
 }
 
+const STRATEGY_CHANGED =
+  'Strategy changed mid-answer: rows already returned on earlier pages may ' +
+  'repeat here. De-duplicate before counting.';
+
 /** Row shape both retrieval paths produce. */
 type SearchResultRow = SearchResult;
 
@@ -752,7 +759,10 @@ export class ScanForPatternTool extends BaseMCPTool<
         'a reason: a pattern with any branch the index cannot match (a fragment, a ' +
         'word under three characters, or a stopword) escalates to a full regex scan ' +
         'BEFORE the keyword query runs, and a candidate pool that came back capped ' +
-        'escalates after it. A zero over a fully covered, uncapped keyword pass is an ' +
+        'escalates after it. An MCP caller also gets a full scan while some chunks are ' +
+        'not in the keyword index yet. A keyword finds whole words only: put \\b on both ' +
+        'sides of each word, or `warnings[]` names the branch that may miss matches. ' +
+        'A zero over a fully covered, uncapped keyword pass is an ' +
         'absence proven OVER THE INDEX, and `warnings[]` names the denominator it was ' +
         'proven from — the indexed chunks, and how many of the scope\'s documents are ' +
         'indexed at all. Read that denominator before relying on a negative: an absence ' +
@@ -767,7 +777,7 @@ export class ScanForPatternTool extends BaseMCPTool<
         '`matchIn` says where the match is: "page" is document text; "context" is only the ' +
         'line the indexer added (case, filing type, summary) and is NOT on the page. Count ' +
         'only "page" rows as a quotation.',
-      version: '1.8.0',
+      version: '1.9.0',
       category: 'search',
       inputSchema: {
         type: 'object',
@@ -877,7 +887,7 @@ export class ScanForPatternTool extends BaseMCPTool<
    * case so the caller can tell "no more" from "not finished".
    */
   private async runFullScan(
-    context: ToolExecutionContext,
+    store: VectorStore,
     matches_: (text: string) => boolean,
     filter: Record<string, any> | undefined,
     startOffset: number,
@@ -903,7 +913,7 @@ export class ScanForPatternTool extends BaseMCPTool<
         break;
       }
 
-      const rows = await context.vectorStore.scanTextColumn({
+      const rows = await store.scanTextColumn({
         filter,
         limit: SCAN_BATCH,
         offset: rowOffset,
@@ -1097,7 +1107,18 @@ export class ScanForPatternTool extends BaseMCPTool<
     const coveredKeywordSet =
       looksLikeRegex && !!regex && !uncoveredBranch && safe.length > 0 && unproven.length === 0;
     const zeroCandidateEligible = !!regex && !/\s/.test(pattern) && !pattern.includes('|');
-    const scanSupported = typeof (context.vectorStore as any)?.scanTextColumn === 'function';
+    // One view of the newest table version for the whole call, so rows cannot
+    // move under it. A test double may have neither method.
+    const store = (await context.vectorStore?.snapshot?.()) ?? context.vectorStore;
+    const table = (await store?.tableState?.()) ?? null;
+    const scanSupported = typeof (store as any)?.scanTextColumn === 'function';
+    /** Chunks a keyword search may miss matches in (docs/tasks/84). */
+    const unindexed = table?.unindexedRows ?? 0;
+    /**
+     * An MCP caller reads "no cursor" as "complete", so it gets a scan that is.
+     * The dashboard sends no session id. It keeps its fast path and a warning.
+     */
+    const indexBehind = unindexed > 0 && !!context.sessionId && verify && scanSupported;
 
     // Retrieval scope, shared by both paths so the full scan never widens it.
     let filter: Record<string, any> | undefined;
@@ -1138,17 +1159,39 @@ export class ScanForPatternTool extends BaseMCPTool<
       if (scan.truncated) return; //     time box / SCAN_MAX_ROWS cut it short
       if (scan.nextOffset !== null) return; // rows remain unscanned
 
-      const clause = provenAbsenceClause(await getCorpusDenominator(context, scopeIds));
+      const denominator = await getCorpusDenominator(context, scopeIds);
+      const read = scan.scanned.toLocaleString('en-US');
+      const missing = (denominator?.indexedChunks ?? 0) - scan.scanned;
+      if (missing > 0) {
+        const inScope = denominator!.indexedChunks!.toLocaleString('en-US');
+        warnings.push(
+          whereClauses && whereClauses.length > 0
+            ? `The scan read the ${read} of the ${inScope} chunks in scope that ` +
+              '`whereClauses` allow, and matched nothing. The other chunks were not searched.'
+            : `The scan read ${read} chunks and matched nothing, but the index holds ${inScope} ` +
+              `in scope: ${missing.toLocaleString('en-US')} chunks were not read. This is not ` +
+              'proof of absence. Run the scan again.',
+        );
+        return;
+      }
+      const clause = provenAbsenceClause(denominator);
       // `scanned` is quoted alongside the denominator rather than instead of
       // it: a divergence between chunks actually read and the vector store's
       // count is itself a finding, and only visible if both numbers are shown.
       warnings.push(
-        `The scan read all ${scan.scanned.toLocaleString('en-US')} chunks in scope to the ` +
+        `The scan read all ${read} chunks in scope to the ` +
         `end of the table and matched nothing: ${clause}.`,
       );
     };
 
-    const wantFullScanUpFront = cursor?.s === 'full-scan' || noWholeTokenKeyword;
+    if (cursor?.v !== undefined && table && cursor.v !== table.version) {
+      warnings.push(
+        'The table changed since the page before this one, so rows may repeat or be missing ' +
+        'across pages. Start again without `cursor` for an exact answer.',
+      );
+    }
+
+    const wantFullScanUpFront = cursor?.s === 'full-scan' || noWholeTokenKeyword || indexBehind;
 
     if (wantFullScanUpFront && !scanSupported) {
       warnings.push(
@@ -1175,14 +1218,22 @@ export class ScanForPatternTool extends BaseMCPTool<
           'No literal in this pattern is a whole index token, so keyword recall cannot ' +
           'reach its matches — ran a full regex scan instead.',
         );
+      } else if (indexBehind) {
+        warnings.push(
+          `${unindexed.toLocaleString('en-US')} chunks are not in the keyword index yet, and ` +
+          'keyword recall may miss matches in them — ran a full regex scan instead.',
+        );
       }
+      // A keyword cursor counts matches, not rows, so it cannot place this scan.
+      if (cursor?.s === 'fts+regex') warnings.push(STRATEGY_CHANGED);
+      const startRow = cursor?.s === 'full-scan' ? cursor.o : 0;
       strategy = 'full-scan';
-      const scan = await this.runFullScan(context, matchesPattern, filter, cursor?.o ?? 0, limit);
+      const scan = await this.runFullScan(store, matchesPattern, filter, startRow, limit);
       matchedResults = scan.matches;
       scanned = scan.scanned;
       truncated = scan.truncated;
       if (scan.nextOffset !== null) {
-        nextCursor = encodeCursor({ s: 'full-scan', o: scan.nextOffset, p: queryKey });
+        nextCursor = encodeCursor({ s: 'full-scan', o: scan.nextOffset, p: queryKey, v: table?.version });
       }
       await noteFullScanAbsence(scan);
     } else {
@@ -1218,7 +1269,11 @@ export class ScanForPatternTool extends BaseMCPTool<
       if (filter) searchQuery.filter = { ...filter };
 
       // Perform initial recall search
-      const searchResults = await context.vectorStore.search(searchQuery);
+      const searchResults = await store.search(searchQuery);
+      // LanceDB orders equal scores differently for another limit, and each page
+      // asks for a larger one. Without a fixed order, pages repeat and skip rows.
+      searchResults.sort((a, b) =>
+        b.score - a.score || (a.chunkId < b.chunkId ? -1 : a.chunkId > b.chunkId ? 1 : 0));
       candidatePool = searchResults.length;
 
       // Post-filter: only apply the regex if the input is actually regex-like
@@ -1238,13 +1293,13 @@ export class ScanForPatternTool extends BaseMCPTool<
           'Keyword recall returned no candidates — ran a full regex scan instead.',
         );
         strategy = 'full-scan';
-        const scan = await this.runFullScan(context, matchesPattern, filter, 0, limit);
+        const scan = await this.runFullScan(store, matchesPattern, filter, 0, limit);
         matchedResults = scan.matches;
         scanned = scan.scanned;
         truncated = scan.truncated;
         candidatePool = 0;
         if (scan.nextOffset !== null) {
-          nextCursor = encodeCursor({ s: 'full-scan', o: scan.nextOffset, p: queryKey });
+          nextCursor = encodeCursor({ s: 'full-scan', o: scan.nextOffset, p: queryKey, v: table?.version });
         }
         await noteFullScanAbsence(scan);
       } else {
@@ -1256,7 +1311,8 @@ export class ScanForPatternTool extends BaseMCPTool<
         const willEscalate = poolCapped && !pageFills && verify && scanSupported;
         // A superset pool that was never truncated: whatever the regex rejected,
         // nothing outside the pool could have satisfied it either.
-        const provenAbsence = coveredKeywordSet && !poolCapped && !willEscalate;
+        const provenAbsence =
+          coveredKeywordSet && !poolCapped && !willEscalate && unindexed === 0;
 
         if (searchResults.length === 0) {
           // The denominator is read only when a proven claim is about to be
@@ -1315,22 +1371,21 @@ export class ScanForPatternTool extends BaseMCPTool<
             'bounded by that cap. What it covered is reported below.',
           );
           if (cursor) {
-            warnings.push(
-              'Strategy changed mid-answer: rows already returned on earlier pages may ' +
-              'repeat here. De-duplicate before counting.',
-            );
+            warnings.push(STRATEGY_CHANGED);
           }
           strategy = 'full-scan';
-          const scan = await this.runFullScan(context, matchesPattern, filter, 0, limit);
+          const scan = await this.runFullScan(store, matchesPattern, filter, 0, limit);
           matchedResults = scan.matches;
           scanned = scan.scanned;
           truncated = scan.truncated;
           candidatePool = searchResults.length;
           await noteFullScanAbsence(scan);
           if (scan.nextOffset !== null) {
-            nextCursor = encodeCursor({ s: 'full-scan', o: scan.nextOffset, p: queryKey });
+            nextCursor = encodeCursor({ s: 'full-scan', o: scan.nextOffset, p: queryKey, v: table?.version });
           }
         } else {
+          const gap = keywordIndexGap(table);
+          if (gap) warnings.push(gap);
           if (unproven.length > 0) {
             const named = unproven.slice(0, 5).map((b) => `"${b}"`).join(', ');
             const more = unproven.length > 5 ? ` and ${unproven.length - 5} more` : '';
@@ -1352,6 +1407,7 @@ export class ScanForPatternTool extends BaseMCPTool<
               s: 'fts+regex',
               o: pageOffset + limit,
               p: queryKey,
+              v: table?.version,
             });
           }
         }

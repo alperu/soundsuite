@@ -222,6 +222,18 @@ a full scan by itself** and says which condition fired in `warnings[]`.
 | `(MR\.|MS\.|THE COURT)` | `full-scan` | branches too short or stopword-only |
 | `(unbeknownst|safeguarding)` | `fts+regex` | every branch has a real token — fast path kept |
 
+A word that the index cuts down to a stopword is unreachable too: `wills`, `willful`, `being`,
+`its`. So is a word of 40 characters or more. Both get a full scan.
+
+**Put `\b` on both sides of each word.** The keyword path finds whole words only. `lantern|quartz`
+can miss `lanternlight`, so the tool makes no "proven" claim for it, and `warnings[]` names the
+branch. `\blantern\b|\bquartz\b` can be proven. To search inside words, write `[l]antern`.
+
+**While the keyword index is behind, you get a full scan.** New chunks enter the index some time
+after the ingest run ends. Until then `warnings[]` gives the number of chunks outside it, and
+`corpus_status` shows it as `chunks.notInKeywordIndex`. `query_case_knowledge` cannot do a full scan. It
+only warns, so check an important miss with `scan_for_pattern`.
+
 A plain literal takes the keyword path, which **caps its candidate pool**, while the same
 word in a character class scans every indexed chunk in scope. Do not assume "simplest
 pattern = most hits".
@@ -253,8 +265,12 @@ second half, because it already **is** the corpus. **Quote that clause verbatim.
 `ss.provenance()` does this for you and computes coverage itself only when the server had no
 reason to state it — one source of truth, never two.
 
-The `scanned` count is quoted **alongside** the denominator, not instead of it. If the two
-disagree, the scan and the vector store disagree about the corpus, and you want to see that.
+The `scanned` count is quoted **alongside** the denominator. If the scan read fewer chunks than the
+index holds, there is no "proven" claim, and the warning says how many chunks were not read. With
+`whereClauses` it says how many chunks the clauses allow, and claims nothing about the others.
+
+**If `warnings[]` says that the table changed since the page before,** rows may repeat or be missing
+across pages. Start again without `cursor` when the count matters.
 
 **A full-scan zero stays silent in three cases, deliberately** — no claim is better than a
 wrong one:

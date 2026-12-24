@@ -1,6 +1,6 @@
 # The keyword index covers no rows, and search loses matches in silence
 
-**Status:** Proposed · **Effort:** S · **Priority:** P0 · **Created:** 2026-12-24
+**Status:** Done (2026-12-24). Item 1 ran on the server; the code is not deployed · **Effort:** S · **Priority:** P0 · **Created:** 2026-12-24
 **Report:** [`REPORT-v18-citation-check-field-report.md`](../MCP-Improvements/REPORT-v18-citation-check-field-report.md)
 **Depends on:** [`83-search-the-current-table.md`](./83-search-the-current-table.md), so the server sees the repaired index
 
@@ -43,29 +43,46 @@ Repair the index, keep it up to date, and stop claiming completeness while it is
 
 | # | Item | Status |
 |---|---|---|
-| 1 | **Operator, needs approval.** Read `indexStats` on the server (done 2026-12-24: 0 indexed, 46,555 not). Back up the LanceDB folder. Run `optimize()`. Read `indexStats` again. | ☐ |
-| 2 | Call `optimize()` after an ingest run and after a page repair. Not after each document. | ☐ |
-| 3 | Read `indexStats` before a keyword search, with a short cache. If any row is outside the index, do not say "proven" or "exhaustive". Warn with the number of rows. | ☐ |
-| 4 | In that state, run a full scan for MCP callers. For the dashboard, warn only. Both use the same entry point, so pass a flag in the execution context. | ☐ |
-| 5 | Show indexed and unindexed rows in `corpus_status`. | ☐ |
-| 6 | Check `query_case_knowledge`. It uses the same index. | ☐ |
+| 1 | **Operator, needs approval.** Read `indexStats` on the server (done 2026-12-24: 0 indexed, 46,555 not). Back up the LanceDB folder. Run `optimize()`. Read `indexStats` again. | ✅ It took 7 s. The index went from 0 to 46,555 rows, and the content hash stayed the same. A word that gave 6,481 rows then gave 28,760. |
+| 2 | Call `optimize()` after an ingest run and after a page repair. Not after each document. | ✅ `src/lib/vector/index-update.ts`. It starts 30 s after the last request, when no document waits or is in progress, and after 1 hour at the latest. A draft index and a filing move ask for it too. |
+| 3 | Read `indexStats` before a keyword search, with a short cache. If any row is outside the index, do not say "proven" or "exhaustive". Warn with the number of rows. | ✅ No cache: the read takes about 1 ms. |
+| 4 | In that state, run a full scan for MCP callers. For the dashboard, warn only. Both use the same entry point, so pass a flag in the execution context. | ✅ The flag is `sessionId`, which exists: the MCP bridge sends it and the dashboard does not. In this state a full scan is also faster: 0.7 s against 1.1 s for one keyword search. |
+| 5 | Show indexed and unindexed rows in `corpus_status`. | ✅ `chunks.inKeywordIndex` and `chunks.notInKeywordIndex`. |
+| 6 | Check `query_case_knowledge`. It uses the same index. | ✅ It has the same loss: 6 of 1,203 rows on a test table. It now warns. It has no full scan. |
 
 ## Risks
 
 - `optimize()` may change the row order. Cursors made before it are then unsafe (task 83, item 4).
-- Its time on the real table is not measured. Run it when no ingest is running.
+- It took 7 s on the server and 3 s on a copy of the local store.
 - A run in another process does not reach the server until the server refreshes its table (task 83).
 
 ## Acceptance
 
-| Check | Expected | Today |
+| Check | Expected | Before this task |
 |---|---|---|
 | Scratch table: index a few rows, add 2,000, with 60% holding one word twice. Scan for the word | 1,200 rows over all pages, or a warning that names the unindexed rows | Fails: 4 rows in one run, 9 in another, with no warning |
 | The same after `optimize()` | 1,200 rows | Passes |
-| `indexStats` on the server after item 1 | 0 unindexed rows | Not measured |
+| `indexStats` on the server after item 1 | 0 unindexed rows | 46,555 unindexed. 0 after item 1 |
 
 **Use a word that appears twice in a row.** With one use in each row, the test passes today and proves
 nothing.
+
+All rows pass now: `scan-for-pattern-current-table.test.ts`, `keyword-index-status.test.ts`,
+`current-table.test.ts` and `index-update.test.ts`.
+
+## What the index update does to other readers
+
+- `optimize()` also removes old table versions, by age. A version that was the newest one until a moment ago can be
+  old by that rule. A test shows a reader that then fails with "Not found". So the code keeps each version that was
+  the newest at any time in the last 24 hours.
+- A write at the same moment is safe: 90 adds, updates and deletes gave 0 errors. The update may fail instead, and
+  the code tries again later.
+- An update of a row takes it out of the index. `readiness-backfill` and `structure-backfill` do that and do not ask
+  for an index update. The next ingest run repairs it, and the warnings show it until then.
+
+**Decision for the user:** each update rewrites the table (about 570 MB for the local store), and the old files stay
+for 24 hours. The first run also removes all older versions, 1,586 in the local store. LanceDB keeps 7 days by
+default. The value is `VERSION_GRACE_MS` in `src/lib/vector/vector-store.ts`.
 
 ## Out of scope
 

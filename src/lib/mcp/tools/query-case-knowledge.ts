@@ -5,6 +5,7 @@ import {
   ToolConfigEntry,
 } from '../tool-types';
 import { SearchQuery, MatchQuery, BooleanQuery, Occur, Operator } from '../../vector/vector-store';
+import { keywordIndexGap } from '../../vector/keyword-index';
 import type { FullTextQuery } from '../../vector/vector-store';
 import { buildRecordCitationInput } from '../../citations/record-citation-input';
 import { QueryPreprocessor } from '../../search/query-preprocessor';
@@ -450,6 +451,11 @@ export class QueryCaseKnowledgeTool extends BaseMCPTool<
     // Perform primary search
     markPhase('buildQuery');
     let searchResults = await context.vectorStore.search(searchQuery);
+    if (searchMode !== 'vector') {
+      // Read after the search: rows added in between can only add a warning.
+      const gap = keywordIndexGap(await context.vectorStore.tableState?.());
+      if (gap) warnings.push(gap);
+    }
     markPhase('vectorSearch');
 
     // Per-chat attachment search — alongside docket results
