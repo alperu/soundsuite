@@ -91,8 +91,8 @@ live server or a database change.
 | Partly | 24, 31, 52, 80, 83, 86, 91, 93, 95, 96, 97, 98, 100 |
 | Not started | 102 (for later), and the re-index in 35 and 36 |
 
-**Do not run a page repair on a Reporter's Record yet.** It loses the line numbers of that page (task 52). The fault
-is older than this work.
+**A page repair of a Reporter's Record keeps the line numbers** from the version after 2026-12-24 on (task 52). Do not run
+one on an older version.
 
 ## Tasks 70–82 — provenance and build order (2026-12-24)
 

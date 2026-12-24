@@ -685,6 +685,19 @@ export class PDFParser {
    * @returns Array of PageText objects with line numbers prepended to each line
    */
   async extractTextForRR(filePath: string, onProgress?: ProgressCallback): Promise<PageText[]> {
+    return this.extractRRPages(filePath, undefined, onProgress);
+  }
+
+  /**
+   * extractTextForRR for some pages only. A page repair must use this for a
+   * Reporter's Record: extractTextForPages joins the text with spaces, and the
+   * printed line numbers are then lost to the citations.
+   */
+  async extractTextForRRPages(filePath: string, pageNumbers: number[]): Promise<PageText[]> {
+    return this.extractRRPages(filePath, pageNumbers);
+  }
+
+  private async extractRRPages(filePath: string, pageNumbers?: number[], onProgress?: ProgressCallback): Promise<PageText[]> {
     const pdfjsLib = await getPdfjsLib();
     const fileBuffer = await fs.readFile(filePath);
     const doc = await pdfjsLib.getDocument({
@@ -693,14 +706,16 @@ export class PDFParser {
       wasmUrl: path.join(process.cwd(), 'node_modules/pdfjs-dist/wasm/'),
     }).promise;
 
+    const wanted = pageNumbers?.filter((n) => n >= 1 && n <= doc.numPages)
+      ?? Array.from({ length: doc.numPages }, (_, i) => i + 1);
     const pages: PageText[] = [];
-    for (let i = 1; i <= doc.numPages; i++) {
-      const page = await doc.getPage(i);
+    for (const pageNumber of wanted) {
+      const page = await doc.getPage(pageNumber);
       const textContent = await page.getTextContent();
       const rrLines = reconstructRRLines(textContent.items);
       const text = joinRRLines(rrLines);
       pages.push({
-        pageNumber: i,
+        pageNumber,
         text,
         textDensity: text.trim().length,
         rrLines,
@@ -709,13 +724,13 @@ export class PDFParser {
       });
       page.cleanup();
 
-      if (onProgress && i % this.config.batchSize === 0) {
-        onProgress(i, doc.numPages);
+      if (onProgress && pages.length % this.config.batchSize === 0) {
+        onProgress(pages.length, wanted.length);
       }
     }
 
     if (onProgress) {
-      onProgress(doc.numPages, doc.numPages);
+      onProgress(wanted.length, wanted.length);
     }
 
     await doc.destroy();

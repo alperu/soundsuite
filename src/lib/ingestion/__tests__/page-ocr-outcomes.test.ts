@@ -108,7 +108,7 @@ describe('page OCR', () => {
     expect(result.failedStage).toBe('ocr-fallback');
   });
 
-  it.each([['empty', { text: '', confidence: 0 }], ['rejected', rejected]])('draws the full page once when image OCR is %s', async (_n, first) => {
+  it.each([['empty', { text: '', confidence: 0 }], ['rejected', rejected], ['a few words', { text: 'Stamp 4', confidence: 90 }]])('draws the full page once when image OCR is %s', async (_n, first) => {
     recognizeImage.mockResolvedValueOnce(first);
     const { result, text } = await ingest([textPage(1), scan(7)]);
     expect(inputs()).toEqual(['image', 'render']);
@@ -145,7 +145,8 @@ describe('page OCR', () => {
     const { result, text } = await ingest([textPage(1), scan(7)]);
     expect(result.ocrOutcomes?.pages).toEqual({ short: 1 });
     expect(text[7]).toBe('');
-    expect(inputs()).toEqual(['image']);
+    // A short text can be a stamp on a full page, so the page is drawn once.
+    expect(inputs()).toEqual(['image', 'render']);
   });
 
   it('records text that the quality gate cut, with both lengths', async () => {

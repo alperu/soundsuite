@@ -8,6 +8,9 @@ import { scheduleIndexUpdate } from '@/lib/vector/index-update';
 
 const logger = createLogger('reindex-pages');
 
+/** Shorter OCR text from a picture can be a stamp or a label. Same value as a full ingest. */
+const MIN_OCR_TEXT_LENGTH = 100;
+
 /**
  * Publish stage progress to the same Redis key the main pipeline uses, so
  * the document card shows real progress instead of a perpetual "Starting...".
@@ -162,6 +165,8 @@ export async function POST(
     const { ExhibitExtractor } = await import('@/lib/ingestion/exhibit-extractor');
     const { extractExhibitsForPages } = await import('@/lib/ingestion/repair-exhibits');
     const { recordStatusFromTags } = await import('@/lib/ingestion/draft-detector');
+    const { isReportersRecordType } = await import('@/lib/citations/record-citation-input');
+    const { speakerTurnsByPage, stampTranscriptLines } = await import('@/lib/ingestion/transcript-stamps');
     const { VectorStore } = await import('@/lib/vector/vector-store');
     const { EmbeddingProvider } = await import('@/lib/ingestion/embedding-provider');
     const { preprocessImage } = await import('@/lib/ingestion/image-preprocessor');
@@ -208,7 +213,12 @@ export async function POST(
       logger.info('Extracting target pages from PDF...');
       // Targeted per-page extraction — the previous whole-document pass cost
       // ~90s per batch on large records just to discard all but N pages.
-      const targetPages = await pdfParser.extractTextForPages(doc.filePath, pages);
+      // A Reporter's Record is cited by page and line, so read it by line, as a
+      // full ingest does. The two type fields can disagree: one of them is enough.
+      const isTranscriptDoc = isReportersRecordType(doc.filing?.filingType) || isReportersRecordType(doc.documentType ?? undefined);
+      const targetPages = isTranscriptDoc
+        ? await pdfParser.extractTextForRRPages(doc.filePath, pages)
+        : await pdfParser.extractTextForPages(doc.filePath, pages);
       logger.info(`Extracted text for ${targetPages.length} target pages`);
       // OCR below changes targetPages in place.
       const textLayer = targetPages.map((p) => ({ ...p }));
@@ -291,7 +301,8 @@ export async function POST(
                 page.renderFailed = false;
                 ocrPageCount++;
                 ocrDonePages.add(page.pageNumber);
-                ocrSuccess = true;
+                // A few words can be a stamp on a full page: draw the page too.
+                ocrSuccess = ocrResult.text.trim().length >= MIN_OCR_TEXT_LENGTH;
                 logger.info(`Page ${page.pageNumber}: OCR complete via candidate image, density=${page.textDensity}`);
               } else {
                 if (ocrResult.rejected) {
@@ -315,8 +326,9 @@ export async function POST(
           // Phase 2: Full-page render fallback — render the entire page to image and OCR it.
           // This catches: text-as-vector-paths, scanned pages with non-standard image formats,
           // and pages where getOcrCandidateImage filtered out images below size thresholds.
+          // A page can also have a short label as text and the rest as a picture.
           // Under forceOcr, run it even when a (garbage) text layer exists.
-          if (!ocrSuccess && (forceOcr || page.text.trim().length === 0)) {
+          if (!ocrSuccess) {
             logger.info(`Page ${page.pageNumber}: trying full-page render fallback for OCR`);
             try {
               const { renderPage } = await import('@/lib/pdf-page-renderer');
@@ -333,7 +345,9 @@ export async function POST(
               }
 
               const ocrResult = await ocrEngine.recognizeImage(ocrBuffer);
-              if (ocrResult.text && ocrResult.text.trim().length > 0) {
+              // Keep the longer text. Under forceOcr the text layer is garbage.
+              const kept = forceOcr && !ocrDonePages.has(page.pageNumber) ? 0 : page.text.trim().length;
+              if (ocrResult.text && ocrResult.text.trim().length > kept) {
                 page.text = ocrResult.text;
                 page.textDensity = ocrResult.text.length;
                 page.renderFailed = false;
@@ -391,11 +405,8 @@ export async function POST(
 
       // --- Structure parity with the main pipeline (docparse hybrid) ---
       // Without this, reindexed pages carried legacy chunk shapes and a
-      // stale Meta View. Transcript docs are skipped: RR structure needs
-      // rrLines from the full extraction path, and overwriting their
-      // existing structuredJson here would degrade it.
-      const isTranscriptDoc = /reporter.?s?\s+record/i.test(doc.documentType ?? '');
-      if (config.docparseEnabled && !isTranscriptDoc) {
+      // stale Meta View.
+      if (config.docparseEnabled) {
         try {
           await publishProgress(id, 'text-extraction', 'Extracting page structure...', 72, pages);
           const { produceStructuredPages } = await import('@/lib/ingestion/structure-producer');
@@ -405,7 +416,7 @@ export async function POST(
             pages: targetPages,
             ocrThreshold,
             ocrEngine,
-            transcriptDoc: false,
+            transcriptDoc: isTranscriptDoc,
           });
           logger.info('Reindex structure counters', counters as any);
         } catch (err) {
@@ -510,7 +521,7 @@ export async function POST(
           ? {
               structuredJson: JSON.stringify({
                 pageNumber: page.pageNumber,
-                producer: page.blocks.some((b: any) => b.bbox !== null) ? 'pdf' : 'ocr',
+                producer: page.structureOnly ? 'rr' : page.blocks.some((b: any) => b.bbox !== null) ? 'pdf' : 'ocr',
                 pageWidth: (page as any).pageWidth,
                 pageHeight: (page as any).pageHeight,
                 blocks: page.blocks,
@@ -547,6 +558,7 @@ export async function POST(
 
       // --- Enrich chunks with filing metadata (same as ingestion-pipeline.ts:681-694) ---
       const recordStatus = recordStatusFromTags(doc.tags);
+      const speakerTurns = speakerTurnsByPage(targetPages);
       for (const chunk of allChunks) {
         chunk.metadata.recordStatus = recordStatus;
         chunk.metadata.filingId = doc.filing?.id;
@@ -554,6 +566,7 @@ export async function POST(
         chunk.metadata.volumeNumber = (doc.filing as any)?.volumeNumber ?? undefined;
         chunk.metadata.caseNumber = doc.case?.caseNumber || undefined;
         chunk.metadata.documentType = doc.documentType || undefined;
+        if (isReportersRecordType(chunk.metadata.filingType)) stampTranscriptLines(chunk, speakerTurns);
       }
 
       // --- Generate embeddings ---

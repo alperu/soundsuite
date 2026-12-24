@@ -1,7 +1,7 @@
 # Partial-index repair: the list, tested one by one
 
-**Status:** 13 defects fixed · 24 of 25 original documents cleared · 2 open · amendment of 2026-12-24 done, not
-deployed, with 1 new fault open
+**Status:** 13 defects fixed · 24 of 25 original documents cleared · 2 open · the two faults of 2026-12-24 are
+fixed in code, not deployed
 **Dates:** 2026-09-15 (survey and repair) · 2026-09-16 (OCR truth-telling)
 
 Documents are identified by the first 8 characters of their UUID and a page
@@ -277,7 +277,23 @@ exhibit text, no other page gains rows, and the new rows are marked as draft.
   page can have an exhibit, it also decodes every image of the document. A synthetic document with 300 page-size images
   took 26 seconds. No one has timed a real record. Pages that need image OCR had this cost before.
 
-**Open fault: a repair takes the line numbers from a reporter's record page.** The repair reads text without line breaks
-(`extractTextForPages`). A full ingest reads a reporter's record by line (`extractTextForRR`). On a synthetic page the
-citation tools then find no line range where they found lines 1 to 25 before. The page stays correct. This was so before
-this change. Until it is fixed, do not repair reporter's record pages; process the document again.
+**Fixed (2026-12-24): a repair took the line numbers from a reporter's record page.** The repair read the text without
+line breaks (`extractTextForPages`). Now it reads a reporter's record by line, as a full ingest does
+(`extractTextForRRPages`), and sets the lines and speakers with the same code (`transcript-stamps.ts`).
+
+- The filing type or the document type is enough to name a reporter's record. The two can disagree: one large volume had
+  the document type "Notice".
+- Test: `reindex-pages/__tests__/repair-transcript-lines.test.ts`. Six of its eight tests fail on the old code.
+- Read-only check on 179 real pages of 21 volumes: no page lost its line range. 165 pages gave the same rows as the full
+  ingest. Three first pages got line 1, which the ingest had dropped. The others differ in where the text is cut.
+- Still open: a repair does not add the PDF comments of a page (`annotations`) to its rows, as a full ingest does.
+
+**Fixed (2026-12-24): pages with no rows because OCR read only a small picture.** 26 pages of 6 documents had no rows. The
+embedding did not fail: the pages had no text. Causes:
+
+- The ingest of 2026-12-15 did no page OCR in an exhibit or motion range, also when the exhibit step returned nothing.
+  Task 94 fixed this later.
+- OCR of the picture on the page can fail the quality gate, while a drawing of the full page passes.
+- OCR of the picture can return a few words, such as a stamp. The repair kept these and stopped. The full ingest dropped
+  them and stopped. Both now draw the full page once, and keep the longer text.
+- The repair did not draw a page that had a short label as text. Now it does.
