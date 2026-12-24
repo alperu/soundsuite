@@ -222,6 +222,21 @@ describe('produceStructuredPages', () => {
       pageHeight: 792,
     });
 
+    it('keeps the RR blocks and the text of a page whose text came from OCR (task 95)', async () => {
+      const lines = [{ lineNumber: 1, text: 'THE COURT: Be seated.', x0: 72, x1: 540, y: 720, height: 12 }];
+      const run = async (textFromOcr: boolean) => {
+        const p = { ...rrPage(1, lines), text: '1  THE COURT: Be seated.\n'.repeat(40), textFromOcr };
+        const counters = await produceStructuredPages({
+          filePath: '/x.pdf', pages: [p], ocrThreshold: 50, ocrEngine: null, transcriptDoc: true, extractFn: fakeExtract({}),
+        });
+        return { blocks: p.blocks, text: p.text, structureOnly: p.structureOnly, counters };
+      };
+      const fromOcr = await run(true);
+      expect(fromOcr).toEqual(await run(false));
+      expect(fromOcr.structureOnly).toBe(true);
+      expect(fromOcr.blocks![0].lines![0].lineNumber).toBe(1);
+    });
+
     it('builds RR blocks, flags ALL pages structureOnly, and never runs the extractor', async () => {
       let extractCalled = false;
       const pages: PageText[] = [
