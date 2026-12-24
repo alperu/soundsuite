@@ -1,6 +1,6 @@
 # "Proven absent" for text that is in the index
 
-**Status:** Proposed · **Effort:** S · **Priority:** P0 · **Created:** 2026-12-24
+**Status:** Items 1 to 3 done (2026-12-24, not deployed). Item 4 needs a decision · **Effort:** S · **Priority:** P0 · **Created:** 2026-12-24
 **Report:** [`REPORT-v18-citation-check-field-report.md`](../MCP-Improvements/REPORT-v18-citation-check-field-report.md)
 **Depends on:** nothing. Tests must use a fully indexed table (see [task 84](./84-keyword-index-coverage.md))
 
@@ -40,9 +40,9 @@ word is not too long for the index. A 45-character word was not findable in a te
 
 | # | Item | Status |
 |---|---|---|
-| 1 | If a branch is not covered by the rule above, do not say "proven". Warn, and name the branch. | ☐ |
-| 2 | Stem the word before the stopword check, with the same rules as the index. If that is not possible, treat a stopword plus a common ending as not findable. | ☐ |
-| 3 | Apply the warning to answers with rows too. A lost branch is silent today. | ☐ |
+| 1 | If a branch is not covered by the rule above, do not say "proven". Warn, and name the branch. | ✅ `unprovenBranches` in `scan-for-pattern.ts`. It does not change the strategy. |
+| 2 | Stem the word before the stopword check, with the same rules as the index. If that is not possible, treat a stopword plus a common ending as not findable. | ✅ `stemsToStopword`. No stemmer is installed, so it uses endings. Checked against a real index with 236,930 words: it flags all 347 that the index drops. The index also drops `willful`, `willfully`, `its`, `being` and `theirs`. It also drops a word of 40 characters or more. Such a branch now causes a full scan, as a stopword did before. |
+| 3 | Apply the warning to answers with rows too. A lost branch is silent today. | ✅ |
 | 4 | **Decision:** run a full scan for such patterns? It is right for MCP callers. It also slows `GET /api/search/pattern`, which sends the user's raw text. | ☐ |
 
 ## Risks
@@ -53,11 +53,23 @@ word is not too long for the index. A 45-character word was not findable in a te
 
 ## Acceptance
 
-| Check | Expected | Today |
+| Check | Expected | Before this task |
 |---|---|---|
 | The text holds only `lanternlight`. Scan `lantern\|quartz` | The row, or no "proven" | Fails. Do not use `lanterns`: it passes today |
 | One row holds `wills`, another `quartz`. Scan `\bwills\b\|\bquartz\b` | Both rows, or a warning that names the branch | Fails |
 | An alternation of ordinary words, each with `\b` on both sides | No full scan | Passes; must stay so |
+
+All rows pass now: `scan-for-pattern-proven-absence.test.ts`, on a real index.
+
+The task also fixes a third case. A pattern such as `\bGarcía\b|\bLópez\b` was cut at the accent, so the search
+asked for `Garc` and `pez`. It now asks for the folded words.
+
+## A gap that is still open
+
+The index cuts the ending of a word before it removes the accents. So `résumés` in a document is stored in another
+form than `resumes` in a pattern. `\bresumes\b|\bzircon\b` does not find it and still says "proven". Verified on a
+test table. The local store has 3,227 different accented words. The plain spelling does not reach 467 of them; 102 of
+those are in 5 or more chunks. Many may be OCR errors; nobody checked. A full scan finds such a word.
 
 ## Out of scope
 

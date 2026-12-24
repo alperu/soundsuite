@@ -237,9 +237,43 @@ const FTS_STOPWORDS = new Set([
   'will', 'with',
 ]);
 
+/** The index drops a token of this many characters or more (`maxTokenLength`). */
+const FTS_MAX_TOKEN_LENGTH = 40;
+
+/** One vowel, then one consonant: the stemmer puts an `e` back (`noted` → `note`). */
+const SHORT_SYLLABLE = /(?:^|[^aeiouy])[aeiouy][^aeiouwxy]$/;
+
+/**
+ * True when the index would stem this word to a stopword and then drop it, as it
+ * does with `willing`, `wills`, `willful`, `its` and `theirs` (task 86).
+ *
+ * The index stems with Snowball English before it removes stopwords. This follows
+ * the steps that can end in a word as short as a stopword. It was checked
+ * against the index with 236,930 words: it flags all 347 that the index drops,
+ * and 20 dictionary words that the index keeps.
+ */
+function stemsToStopword(word: string): boolean {
+  if (FTS_STOPWORDS.has(word)) return true;
+  // The stemmer has its own rule for these two.
+  if (word.length < 3 || word === 'only' || word === 'inning') return false;
+
+  const base = word.replace(/(?:ly|li|ful|ness)$/, '').replace(/([aeiouy].*[^s])s$/, '$1');
+  if (base !== word && stemsToStopword(base)) return true;
+
+  const verb = /^(.*[aeiouy].*)(?:ed|ing)(?:ly)?$/.exec(word)?.[1];
+  if (verb) {
+    if (FTS_STOPWORDS.has(`${verb}e`)) return true;
+    if (!SHORT_SYLLABLE.test(verb) && stemsToStopword(verb)) return true;
+    if (/(.)\1$/.test(verb) && stemsToStopword(verb.slice(0, -1))) return true; // `butting`
+  }
+
+  const noE = /^(.{3,})e$/.exec(word)?.[1];
+  return noE !== undefined && !SHORT_SYLLABLE.test(noE) && stemsToStopword(noE);
+}
+
 /** A keyword FTS can actually match: a whole token that survives the tokenizer. */
-function isReachableKeyword(word: string): boolean {
-  return !FTS_STOPWORDS.has(word.toLowerCase());
+export function isReachableKeyword(word: string): boolean {
+  return word.length < FTS_MAX_TOKEN_LENGTH && !stemsToStopword(word.toLowerCase());
 }
 
 /**
@@ -310,6 +344,47 @@ function safeKeywords(pattern: string, regex: RegExp | null): string[] {
     if (regex && regex.test(`aa ${run.text} zz`)) out.push(run.text);
   }
   return out;
+}
+
+/** One regex atom: an escape, a class, a `{…}` quantifier, or one character. */
+const PATTERN_ATOMS = /\\[\s\S]|\[(?:\\[\s\S]|[^\]\\])*\]|\{[^}]*\}|[\s\S]/g;
+/**
+ * An atom that always ends an index token: `\b`, `\s`, `\W`, a text edge, or
+ * literal ASCII punctuation or white space. Regex syntax is not on the list.
+ */
+const TOKEN_EDGE = /^(?:\\[bsWnrtfv^$.*+?()[\]{}|\\/-]|[\s^$!"#%&',\-/:;<=>@`~])$/;
+
+/**
+ * The branches for which an empty keyword result does NOT prove an absence
+ * (docs/tasks/86). The regex has no word edges of its own: `lantern` also
+ * matches in `lanternlight` or in a joined OCR word, and the index holds those
+ * as other tokens.
+ *
+ * A branch is proven only by a keyword that the query sent, that the index can
+ * find, and that has a token edge on both sides. `literalRuns` counts the edge of
+ * the pattern and `|` as clean. That is good enough to choose a strategy, not to
+ * claim a proof, so this check stands apart and never changes the strategy.
+ */
+function unprovenBranches(pattern: string, sentKeywords: string[]): string[] {
+  // Look-around text need not be in the match, and an optional group need not
+  // match at all. No keyword in such a pattern proves anything.
+  if (/\(\?(?!:)/.test(pattern) || /\)(?:[*?]|\{)/.test(pattern)) return [pattern];
+
+  const sent = new Set(sentKeywords);
+  return alternationSegments(pattern).filter((segment) => {
+    const atoms = segment.match(PATTERN_ATOMS) ?? [];
+    for (let i = 0; i < atoms.length; i++) {
+      let word = '';
+      const before = atoms[i - 1];
+      while (i < atoms.length && /^\w$/.test(atoms[i])) word += atoms[i++];
+      if (!word || before === undefined || !TOKEN_EDGE.test(before)) continue;
+      const after = atoms[i];
+      if (after === undefined || !TOKEN_EDGE.test(after)) continue;
+      if (/^(?:[*?]|\{)/.test(atoms[i + 1] ?? '')) continue; // an optional edge
+      if (sent.has(word) && isReachableKeyword(word)) return false;
+    }
+    return true;
+  });
 }
 
 /**
@@ -976,7 +1051,10 @@ export class ScanForPatternTool extends BaseMCPTool<
     // are only *fragments* of tokens (`[Uu]nbeknownst` → `nbeknownst`) can
     // never be reached by BM25 — that is the recall hole this tool used to
     // report as an empty result set.
-    const safe = regex ? safeKeywords(pattern, regex) : keywords;
+    // Read the literals from the folded pattern: a diacritic would cut a name in
+    // two, and the index stores the folded form.
+    const literals = foldEnabled ? foldText(pattern) : pattern;
+    const safe = regex ? safeKeywords(literals, prepared.strictRegex ?? regex) : keywords;
     // Fold the keywords too, so recall and verification agree on spelling: the
     // index folds at write time (`asciiFolding: true`), so an unfolded keyword
     // with a diacritic or a curly apostrophe asks for a token it never wrote.
@@ -1002,12 +1080,14 @@ export class ScanForPatternTool extends BaseMCPTool<
     // The `looksLikeRegex` gate is load-bearing: natural-language input runs no
     // post-filter, so scanning it linearly for a contiguous string would return
     // a confident zero for a phrase whose words are all present.
-    const uncoveredBranch = looksLikeRegex && !!regex && hasUncoveredBranch(pattern);
+    const uncoveredBranch = looksLikeRegex && !!regex && hasUncoveredBranch(literals);
     // `safe.length === 0` stays as a second disjunct: `stripGroupDelimiters`
     // can make a segment look whole when the full-pattern walk found nothing,
     // and over-escalating costs time while under-escalating costs evidence.
     const noWholeTokenKeyword =
       looksLikeRegex && !!regex && (safe.length === 0 || uncoveredBranch);
+    /** Branches a keyword query may miss inside a longer token (task 86). */
+    const unproven = verify ? unprovenBranches(literals, ftsKeywords) : [];
     /**
      * Every branch contributes a keyword the index can actually match, so an OR
      * keyword query is a genuine superset of this pattern's matches. When such
@@ -1015,7 +1095,7 @@ export class ScanForPatternTool extends BaseMCPTool<
      * one — the distinction the warnings must carry.
      */
     const coveredKeywordSet =
-      looksLikeRegex && !!regex && !uncoveredBranch && safe.length > 0;
+      looksLikeRegex && !!regex && !uncoveredBranch && safe.length > 0 && unproven.length === 0;
     const zeroCandidateEligible = !!regex && !/\s/.test(pattern) && !pattern.includes('|');
     const scanSupported = typeof (context.vectorStore as any)?.scanTextColumn === 'function';
 
@@ -1251,6 +1331,16 @@ export class ScanForPatternTool extends BaseMCPTool<
             nextCursor = encodeCursor({ s: 'full-scan', o: scan.nextOffset, p: queryKey });
           }
         } else {
+          if (unproven.length > 0) {
+            const named = unproven.slice(0, 5).map((b) => `"${b}"`).join(', ');
+            const more = unproven.length > 5 ? ` and ${unproven.length - 5} more` : '';
+            warnings.push(
+              `Keyword search finds whole words only, so it may miss ${named}${more} inside a ` +
+              'longer or joined word. Put \\b on both sides if you want the whole word only. To ' +
+              'search inside words, write one letter as a class, such as [l]antern: that reads ' +
+              'every chunk.',
+            );
+          }
           if (poolCapped) {
             warnings.push(
               `Keyword recall was capped at ${fetchLimit} candidates; more matches likely exist ` +
