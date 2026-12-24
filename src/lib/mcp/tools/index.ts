@@ -20,6 +20,7 @@ import { ListMotionsTool } from './list-motions';
 import { ListPeopleTool } from './list-people';
 import { ResolveReferenceTool } from './resolve-reference';
 import { GetChunkContextTool } from './get-chunk-context';
+import { VerifyCitationTool } from './verify-citation';
 import { FleetStatusTool } from './fleet-status';
 import { RoleAssignmentsListTool } from './role-assignments-list';
 import { getResearchTools } from './research-tools';
@@ -70,6 +71,8 @@ export function getAllTools(): BaseMCPTool[] {
     // Read-only neighbour lookup around a chunk id (docs/tasks/19). No LLM;
     // both profiles. Never crosses a document boundary.
     new GetChunkContextTool(),
+    // Quotations against the pages they cite (docs/tasks/91). No LLM; both profiles.
+    new VerifyCitationTool(),
     // Fleet visibility (docs/tasks/30 Part 3). Read-only and `local`-only: the
     // payload is infrastructure detail (hostnames, ports, VRAM) and an absent
     // `profiles` would expose it to `routed` too. `category: 'search'` so they
@@ -102,6 +105,7 @@ export { ListMotionsTool } from './list-motions';
 export { ListPeopleTool } from './list-people';
 export { ResolveReferenceTool } from './resolve-reference';
 export { GetChunkContextTool } from './get-chunk-context';
+export { VerifyCitationTool } from './verify-citation';
 export { FleetStatusTool } from './fleet-status';
 export { RoleAssignmentsListTool } from './role-assignments-list';
 export { HaystackOpTool, getHaystackOpTools } from './haystack-ops';

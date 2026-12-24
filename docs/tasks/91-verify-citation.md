@@ -1,6 +1,6 @@
 # `verify_citation`: check a whole brief in one call
 
-**Status:** Proposed — design **diagnosed, not verified** · **Effort:** M · **Priority:** P1 · **Created:** 2026-12-24
+**Status:** Partly done — items 1 to 7 done, item 8 and the check by a person open · **Effort:** M · **Priority:** P1 · **Created:** 2026-12-24
 **Report:** [`REPORT-v18-citation-check-field-report.md`](../MCP-Improvements/REPORT-v18-citation-check-field-report.md), recommendation 1
 **Depends on:** [`83`](./83-search-the-current-table.md), [`85`](./85-scan-matches-added-text.md), [`88`](./88-where-clause-safety.md) item 5, [`90`](./90-shared-quote-and-page-text.md)
 
@@ -50,14 +50,36 @@ more than one case, so an item may name its own case.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | The tool, its input checks and the five verdicts. Reject unknown keys inside each item. | ☐ |
-| 2 | Accept a skipped number as `verified` only when it is 1 to 25, starts a line, and the page shows a run of such numbers. Judge the page, not the filing type: transcript pages also sit inside clerk's records. | ☐ |
-| 3 | Return each document once in a table, with its label and draft mark. Rows point to it. Send no page text. | ☐ |
-| 4 | List at most three other pages, with the total. Put the nearest page of the same document first. | ☐ |
-| 5 | When time runs out, mark open items `cannot-check`. Never `not-matched`. | ☐ |
-| 6 | Measure the final response with drafts and long labels. Then set the limit on items. | ☐ |
-| 7 | Skip index rows that belong to no document. Log counts, never a quote. | ☐ |
-| 8 | Second step: accept `{ record, volume, supplement }` instead of `documentId`. `supplement` carries its number. If more than one document fits, return the choices and do not pick. | ☐ |
+| 1 | The tool, its input checks and the five verdicts. Reject unknown keys inside each item. | ☑ `verify-citation.ts` |
+| 2 | Accept a skipped number as `verified` only when it is 1 to 25, starts a line, and the page shows a run of such numbers. Judge the page, not the filing type: transcript pages also sit inside clerk's records. | ☑ A run of 5 or more, `printedLineNumbers` |
+| 3 | Return each document once in a table, with its label and draft mark. Rows point to it. Send no page text. | ☑ |
+| 4 | List at most three other pages, with the total. Put the nearest page of the same document first. | ☑ |
+| 5 | When time runs out, mark open items `cannot-check`. Never `not-matched`. | ☑ Also when the store gives fewer rows than it holds |
+| 6 | Measure the final response with drafts and long labels. Then set the limit on items. | ☑ 150 items, see below |
+| 7 | Skip index rows that belong to no document. Log counts, never a quote. | ☑ `rowsOfNoDocument` |
+| 8 | Second step: accept `{ record, volume, supplement }` instead of `documentId`. `supplement` carries its number. If more than one document fits, return the choices and do not pick. | ☐ Not started |
+
+## What the build added to the design
+
+- More reasons for `near-match`: `spacing` (OCR joined or split words), `missing-text` (the index left text
+  out between two chunks, or their order is not sure), `speaker-label`, and `different-number`.
+- More reasons for `cannot-check`: `little-text` (the page has less text than the quotation) and
+  `altered-quote` (the quotation holds `...` or `[ ]`, and it is not found as it stands).
+- A quotation cannot use a printed line number as a word.
+
+## Measured (local copy, 40,837 chunks, 5 cases, counts only)
+
+| Check | Result |
+|---|---|
+| About 700 real passages with two different neighbour words changed over | 0 `verified` |
+| 300 real passages with one word replaced | 0 `verified` |
+| 300 passages made from two pages | 0 `verified` |
+| 300 real passages, right page | 263 `verified`, 37 `near-match`, 0 `not-matched` |
+| Time for 150 items | 3 to 5 seconds, on a busy machine |
+| Response for 150 items | 20 to 30 KB. Most: 34 KB, with each item found elsewhere, long names and drafts |
+| The same response as the bridge prints it | 28 to 51 KB, at most 56 KB. The bridge sends both forms: 90 KB |
+
+The limit is 150 items and the time limit is 10 seconds. The server was not measured.
 
 ## Risks
 
@@ -66,13 +88,15 @@ more than one case, so an item may name its own case.
 - **`verified` does not mean "filed".** Show the draft mark. Say so in the description.
 - `page` is the PDF page. In a volume with an offset, a right citation can read `found-elsewhere`. Return
   `pageBasis: 'pdf'`.
-- **The limit of 150 items is not settled.** The leanest rows gave 20 to 31 KB for 147 items. Fuller rows gave
-  78 to 87 KB. The bridge also sends each result twice (`scripts/mcp-bridge/bridge.mjs:289-297`).
-- No time limit or minimum quote length is set yet. Measure on the server first.
+- The bridge sends each result twice (`scripts/mcp-bridge/bridge.mjs:289-297`). A client with a low limit may
+  need fewer than 150 items in one call.
+- **A page join can hide a footer or a signature block.** The index does not say what it left out at the end of
+  a page. So `across-pages` means that the words are on the two pages, in order, and `pages` names both.
+- There is no minimum quote length. A quotation of one or two words is `verified` easily and proves little.
 
 ## Acceptance
 
-The tool does not exist, so every row fails today.
+The tool did not exist, so every row failed before. All rows pass now (`verify-citation.test.ts`).
 
 | Check | Expected |
 |---|---|
@@ -86,7 +110,7 @@ The tool does not exist, so every row fails today.
 | A page of a draft | `verified`, with the draft mark |
 | An item with `lineStart` | `INVALID_PARAMS`: line checks are not supported yet |
 
-**Last check, by a person:** run it on a brief that someone has already checked by hand. It passes if no
+**Last check, by a person (open):** run it on a brief that someone has already checked by hand. It passes if no
 `verified` item is wrong, and no page without text reads `not-matched`.
 
 ## Out of scope

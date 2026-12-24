@@ -111,6 +111,12 @@ describe('text that the indexer put in', () => {
     expect(hits(rows, 'Amount Food 300')).toEqual([]);
   });
 
+  it('does not read the heading of a fallback page twice', () => {
+    const rows = [block(1, 'TAB C\nThe lantern', [0, 1], 'TAB C', 'page_fallback')];
+    expect(hits(rows, 'tab c the lantern')).toEqual(['exact@1']);
+    expect(hits(rows, 'tab c tab c')).toEqual([]);
+  });
+
   it('reads the cut in a long figure as missing text', () => {
     const rows = [block(1, 'Figure: the lantern … the tin roof', [2], '', 'figure')];
     expect(hits(rows, 'the lantern … the tin roof')).toEqual(['missing-text@1']);

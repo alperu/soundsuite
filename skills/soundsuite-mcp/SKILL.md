@@ -494,6 +494,32 @@ matter only on partially-reindexed documents.
 
 `scan_for_pattern` has **no** `context` parameter. Call this per hit: N hits means N calls.
 
+## 3c. Check the quotations of a brief
+
+`verify_citation` takes up to 150 quotations and says for each one whether it is on the page the brief
+cites. It uses no model.
+
+```js
+await ss.exec('verify_citation', { items: [
+  { id: 'fn 3', quote: 'the court will take a recess', documentId, page: 41 },
+] });
+// → { results: [{ id, verdict, reason, doc, page, pages, draft, pageTextLength, foundOn }],
+//     counts, documents: { d1: { documentId, label, recordStatus } }, searchFinished, notes }
+```
+
+| Verdict | Meaning | What to do |
+|---|---|---|
+| `verified` | All the words are on the cited page, in order. `across-pages`: the quotation runs over a page break, see `pages` | Check `draft` before you cite it |
+| `near-match` | Equal only when something is ignored. `reason`: `punctuation`, `spacing`, `skipped-number`, `different-number`, `missing-text`, `speaker-label` | Read the page. Never report it as verified |
+| `found-elsewhere` | Not on the cited page. `foundOn` lists other pages, the nearest one first | The page may be the printed number, not the PDF page |
+| `not-matched` | The cited page has text, and no indexed text matched | Say "not matched in the indexed text", never "not in the record" |
+| `cannot-check` | No answer. `reason`: `no-indexed-text`, `little-text`, `document-not-indexed`, `page-out-of-range`, `altered-quote`, `time-ran-out` | Read the page, or send the item again |
+
+- `page` is the PDF page (`pageBasis: 'pdf'`), not the number printed on it.
+- Send a quotation with `...` or `[t]he` in parts, one item for each unchanged part.
+- `verified` does not mean "filed". A row with `draft: true` cites an unfiled working copy.
+- Capital letters may differ in a `verified` row. The tool does not check line numbers, paraphrases or case law.
+
 ## 4. Discovery — ids without prior knowledge
 
 ```js
@@ -538,6 +564,7 @@ evolution, plus exhibit retrieval and saved workflows. Get the exact callable na
 | Which case / motion / person is this | `resolve_reference`, `list_*` (§4) |
 | What comes before/after this hit | `ss.widen` (§3b) |
 | Is this zero real | `ss.control` (§3) |
+| Are the quotations of this brief on the pages it cites | `verify_citation` (§3c) |
 | Amendment lineage, motions by person | `query_case_graph` — callable; seed from an evidence `motionId` |
 | Multi-part / comparative | `ss.research` (§6) |
 | Saved workflows and templates | `search_workflows` |

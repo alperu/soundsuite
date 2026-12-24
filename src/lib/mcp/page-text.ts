@@ -55,7 +55,8 @@ function toPiece(row: SearchResult): Piece {
   if (blockType) {
     let heading = '';
     if (headingPath && raw.startsWith(`${headingPath}\n`)) {
-      heading = clean(headingPath, true);
+      // A fallback chunk holds all the text of its page, with the heading in it.
+      heading = blockType === 'page_fallback' ? '' : clean(headingPath, true);
       raw = raw.slice(headingPath.length + 1);
     }
     if (blockType === 'figure') raw = raw.replace(/^Figure: /, '');

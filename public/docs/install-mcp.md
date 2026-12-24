@@ -169,7 +169,7 @@ Any client that can launch a stdio MCP server works with the same two commands. 
 
 | Tool | `local` | `routed` |
 |---|---|---|
-| Retrieval: `query_case_knowledge`, `scan_for_pattern`, `query_case_graph`, `retrieve_exhibit`, `search_workflows` | ✓ | ✓ |
+| Retrieval: `query_case_knowledge`, `scan_for_pattern`, `verify_citation`, `query_case_graph`, `retrieve_exhibit`, `search_workflows` | ✓ | ✓ |
 | Analysis (ten LLM tools): `analyze_citations`, `analyze_tone`, `compare_argument_structures`, `detect_contradictions`, `detect_privilege`, `extract_argument_structure`, `extract_entities`, `extract_obligations`, `reconstruct_timeline`, `track_claim_evolution` | ✓ pinned to Ollama; hidden while Ollama is down | ✓ |
 | `research_evidence` | ✓ | ✓ |
 | `research_start`, `research_status`, `research_result`, `research_cancel` | ✓ | ✓ |
@@ -178,7 +178,7 @@ Any client that can launch a stdio MCP server works with the same two commands. 
 | `preset_list`, `preset_get`, `preset_define`, `preset_apply`, `preset_save`, `preset_delete` | | ✓ |
 | `routing_explain` | | ✓ |
 
-That is 20 tools under `local` and 32 under `routed` when everything is ready. Tools that are not ready are **omitted from the list** rather than shown disabled: the bridge only publishes tools the server reports as `ready`, re-checks the catalog every 60 seconds, and sends `tools/list_changed` when the set changes. Under `local`, every tool that calls a model (the ten analysis tools plus `research_evidence` / `research_start`) is unready while Ollama is unreachable. The analysis tools are rate-limited to 10 calls per minute.
+With the discovery, status, profile and `ss*` tools that this table leaves out, that is 36 tools under `local` and 51 under `routed` when everything is ready. Tools that are not ready are **omitted from the list** rather than shown disabled: the bridge only publishes tools the server reports as `ready`, re-checks the catalog every 60 seconds, and sends `tools/list_changed` when the set changes. Under `local`, every tool that calls a model (the ten analysis tools plus `research_evidence` / `research_start`) is unready while Ollama is unreachable. The analysis tools are rate-limited to 10 calls per minute.
 
 ---
 
@@ -205,6 +205,7 @@ No model is involved; these read the index directly.
 
 - `query_case_knowledge` — semantic / hybrid / keyword search. `query` (required), `caseId`, `caseIds` (array), `chatId`, `limit` (default 10), `searchMode` (`vector` | `hybrid` | `keyword`, default `hybrid`). Results carry citation fields plus `documentId`, `blockType`, `headingPath`, `speakers` and `tableMarkdown` when available.
 - `scan_for_pattern` — regex search. `pattern` (required), `caseId`, `caseIds` (array), `limit` (default 10), `cursor`. Same structure metadata as above.
+- `verify_citation` — check up to 150 quotations against the pages they cite. `items` (required): a list of `{ quote, documentId, page, id?, caseId? }`, where `page` is the PDF page; `caseId`. Each item gets `verified`, `near-match`, `found-elsewhere`, `not-matched` or `cannot-check`, with a reason.
 - `query_case_graph` — structural lookups over the case graph. `operation` (required: `amendment-lineage` | `motions-by-person` | `related-motions`), `motionId`, `personId`, `role` (`judge` | `movant` | `respondent`), `caseScope` / `caseIds` (array of case ids — two names for the same scope), `limit` (default 50).
 - `retrieve_exhibit` — find exhibit images by description. `description` (required), `caseId`, `limit` (default 5).
 - `search_workflows` — search workflows and templates. `query`, `caseId`, `category`, `tag`, `status`, `limit` (default 20).
