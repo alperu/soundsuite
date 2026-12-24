@@ -9,6 +9,7 @@ import { getFiles, setFiles as idbSetFiles, getCachedFilings, setCachedFilings, 
 import { persistActionLog } from '@/lib/action-log';
 import { isBusyStatus } from '@/lib/document-status';
 import { SelectedEntityProvider } from '@/components/case/selected-entity-context';
+import { AddFilingDialog } from '@/components/case/add-filing-dialog';
 import { TagFillReviewPanel } from '@/components/case/tag-fill-review-panel';
 import type {
   FillTagSuggestion,
@@ -178,11 +179,6 @@ export default function CaseDetailPage() {
   const [dialogFilePath, setDialogFilePath] = useState('');
   const [filings, setFilings] = useState<FilingRecord[]>([]);
   const [selectedFilingId, setSelectedFilingId] = useState('');
-  const [newFilingType, setNewFilingType] = useState('Motion');
-  const [newFilingTitle, setNewFilingTitle] = useState('');
-  const [newVolumeNumber, setNewVolumeNumber] = useState('');
-  const [newFilingSupplemental, setNewFilingSupplemental] = useState(false);
-  const [newFilingSupplementalOrder, setNewFilingSupplementalOrder] = useState('');
   const [exhibitLabel, setExhibitLabel] = useState('');
   const [dialogLoading, setDialogLoading] = useState(false);
   const [dialogError, setDialogError] = useState('');
@@ -193,11 +189,6 @@ export default function CaseDetailPage() {
   const [renameDocId, setRenameDocId] = useState('');
   const [renameValue, setRenameValue] = useState('');
   const [renameLoading, setRenameLoading] = useState(false);
-
-  // Filing detection state
-  const [detectingFiling, setDetectingFiling] = useState(false);
-  const [detectionSource, setDetectionSource] = useState<string>('');
-  const [detectionConfidence, setDetectionConfidence] = useState<number>(0);
 
   // Auto-add filings toggle (persisted per case via API + localStorage fallback)
   const [autoAddFilings, setAutoAddFilings] = useState(false);
@@ -856,52 +847,11 @@ export default function CaseDetailPage() {
     } finally { setParseLoading(false); }
   };
 
-  const openFilingDialog = async (filePath: string) => {
+  const openFilingDialog = async (filePath: string, asNew: boolean) => {
     setDialogFilePath(filePath);
-    setDialogError('');
-    setSelectedFilingId('');
-    setCreateNewFiling(true); // Default to creating new filing
-    setNewFilingType(''); // Empty until detection completes
-    setNewFilingTitle('');
-    setNewVolumeNumber('');
-    setNewFilingSupplemental(false);
-    setNewFilingSupplementalOrder('');
-    setDetectionSource('');
-    setDetectionConfidence(0);
+    setCreateNewFiling(asNew);
     await loadFilings();
     setShowFilingDialog(true);
-
-    // Auto-detect filing type and title from first 5 pages
-    if (caseRecord) {
-      setDetectingFiling(true);
-      try {
-        const res = await fetch(`/api/cases/${caseRecord.id}/detect-filing`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ filePath }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.detection) {
-            setNewFilingType(data.detection.filingType);
-            setNewFilingTitle(data.detection.title);
-            setDetectionSource(data.detection.source || '');
-            setDetectionConfidence(data.detection.confidence || 0);
-          } else {
-            // No detection result -- fall back to Motion
-            setNewFilingType('Motion');
-          }
-        } else {
-          console.warn('Filing detection API error:', res.status);
-          setNewFilingType('Motion');
-        }
-      } catch (err) {
-        console.warn('Filing detection failed:', err);
-        setNewFilingType('Motion');
-      } finally { setDetectingFiling(false); }
-    } else {
-      setNewFilingType('Motion');
-    }
   };
 
   const openExhibitDialog = async (filePath: string) => {
@@ -911,73 +861,6 @@ export default function CaseDetailPage() {
     setExhibitLabel('');
     await loadFilings();
     setShowExhibitDialog(true);
-  };
-
-  const handleAddToFiling = async () => {
-    if (!caseRecord) return;
-    setDialogLoading(true);
-    setDialogError('');
-    const fileName = dialogFilePath.split('/').pop() || dialogFilePath;
-    const logId = addLog('Add to Filing', fileName);
-    try {
-      let filingId = selectedFilingId;
-
-      if (createNewFiling) {
-        if (!newFilingTitle.trim()) { setDialogError('Title is required'); setDialogLoading(false); updateLog(logId, 'error', 'Title required'); return; }
-        const res = await fetch(`/api/cases/${caseRecord.id}/filings`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            filingType: newFilingType,
-            title: newFilingTitle.trim(),
-            volumeNumber: newVolumeNumber.trim() ? parseInt(newVolumeNumber, 10) : null,
-            isSupplemental: newFilingSupplemental,
-            supplementalOrder: newFilingSupplemental && newFilingSupplementalOrder.trim()
-              ? parseInt(newFilingSupplementalOrder, 10)
-              : null,
-          }),
-        });
-        if (!res.ok) { const d = await res.json(); setDialogError(d.error || 'Failed'); setDialogLoading(false); updateLog(logId, 'error', d.error); return; }
-        const data = await res.json();
-        filingId = data.filing.id;
-      }
-
-      if (!filingId) { setDialogError('Select a filing or create a new one'); setDialogLoading(false); updateLog(logId, 'error', 'No filing selected'); return; }
-
-      // Pass filingId to parse endpoint so it doesn't auto-create a duplicate filing
-      const parseRes = await fetch(`/api/cases/${caseRecord.id}/parse`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filePaths: [dialogFilePath], filingId }),
-      });
-      if (parseRes.ok) {
-        const parseData = await parseRes.json();
-        const docResult = parseData.results?.[0];
-        if (docResult?.documentId) {
-          // Optimistic: add to trackedFiles
-          setTrackedFiles(prev => ({
-            ...prev,
-            [dialogFilePath]: { status: 'QUEUED', fileName, documentId: docResult.documentId },
-          }));
-        } else {
-          setDialogError('Failed to create document record');
-          setDialogLoading(false);
-          updateLog(logId, 'error', 'No document created');
-          return;
-        }
-      } else {
-        setDialogError('Failed to parse file');
-        setDialogLoading(false);
-        updateLog(logId, 'error', 'Parse failed');
-        return;
-      }
-
-      setShowFilingDialog(false);
-      await loadFilings(true);
-      updateLog(logId, 'success');
-      window.dispatchEvent(new Event('filings-changed'));
-    } catch { setDialogError('Network error'); updateLog(logId, 'error', 'Network error'); }
-    finally { setDialogLoading(false); }
   };
 
   const handleAddAsExhibit = async () => {
@@ -1611,8 +1494,8 @@ export default function CaseDetailPage() {
     // Build shared items from unified component
     const cmTarget: DocumentTarget = { filePaths: isMulti ? Array.from(selectedFiles) : [filePath], caseId: caseRecord?.id || '' };
     const cmActions: DocumentContextMenuActions = {
-      onAddNewFiling: () => openFilingDialog(filePath),
-      onAddToExistingFiling: () => { setDialogFilePath(filePath); setDialogError(''); setSelectedFilingId(''); setCreateNewFiling(false); loadFilings().then(() => setShowFilingDialog(true)); },
+      onAddNewFiling: () => openFilingDialog(filePath, true),
+      onAddToExistingFiling: () => openFilingDialog(filePath, false),
       onIndex: () => handleRunParser(filePath),
     };
     // A full re-ingest started during a page repair races it over the same
@@ -1989,113 +1872,26 @@ export default function CaseDetailPage() {
       )}
 
       {/* Add to Filing Dialog */}
-      {showFilingDialog && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={() => setShowFilingDialog(false)}>
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-md mx-4 p-6" onClick={e => e.stopPropagation()}>
-            <h3 className="text-lg font-semibold text-gray-900 mb-1">
-              {createNewFiling ? 'Add New Filing' : 'Add to Existing Filing'}
-            </h3>
-            <p className="text-xs text-gray-500 mb-4 truncate">{dialogFilePath.split('/').pop()}</p>
-
-            {createNewFiling ? (
-              <>
-                {detectingFiling && (
-                  <div className="flex items-center gap-2 text-xs text-blue-600 mb-3">
-                    <div className="animate-spin rounded-full h-3 w-3 border-b-2 border-blue-500" />
-                    Analyzing first 5 pages...
-                  </div>
-                )}
-                {!detectingFiling && detectionSource && (
-                  <div className="flex items-center gap-2 text-xs mb-2">
-                    <span className="text-gray-400">
-                      Detected via {detectionSource === 'cache' ? 'cache' : detectionSource === 'semantic' ? 'AI' : 'pattern matching'}
-                    </span>
-                    {detectionConfidence > 0 && (
-                      <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium ${
-                        detectionConfidence >= 0.85 ? 'bg-green-100 text-green-700' :
-                        detectionConfidence >= 0.6 ? 'bg-yellow-100 text-yellow-700' :
-                        'bg-red-100 text-red-700'
-                      }`}>
-                        {Math.round(detectionConfidence * 100)}% confidence
-                      </span>
-                    )}
-                  </div>
-                )}
-                <label className="block text-sm font-medium text-gray-700 mb-1">Filing Type</label>
-                <select value={newFilingType} onChange={e => setNewFilingType(e.target.value)}
-                  disabled={detectingFiling}
-                  className={`w-full px-3 py-2 border border-gray-300 rounded-lg text-sm mb-3 focus:outline-none focus:ring-2 focus:ring-blue-500 ${detectingFiling ? 'opacity-50' : ''}`}>
-                  {!newFilingType && <option value="">Detecting...</option>}
-                  {FILING_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
-                </select>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Title</label>
-                <input type="text" value={newFilingTitle} onChange={e => setNewFilingTitle(e.target.value)}
-                  placeholder="e.g. Motion to Compel Discovery"
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm mb-3 focus:outline-none focus:ring-2 focus:ring-blue-500" />
-                {(newFilingType === "Clerk's Record" || newFilingType === "Reporter's Record") && (
-                  <>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Volume Number</label>
-                    <input type="number" min="1" value={newVolumeNumber} onChange={e => setNewVolumeNumber(e.target.value)}
-                      placeholder="e.g. 2"
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm mb-3 focus:outline-none focus:ring-2 focus:ring-blue-500" />
-                    <div className="flex items-center gap-3 mb-3">
-                      <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={newFilingSupplemental}
-                          onChange={e => setNewFilingSupplemental(e.target.checked)}
-                          className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                        />
-                        Supplemental Record
-                      </label>
-                      {newFilingSupplemental && (
-                        <div className="flex items-center gap-1.5">
-                          <label className="text-xs text-gray-500">Order:</label>
-                          <input
-                            type="number"
-                            min="1"
-                            value={newFilingSupplementalOrder}
-                            onChange={e => setNewFilingSupplementalOrder(e.target.value)}
-                            placeholder="1"
-                            className="w-16 px-2 py-1 border border-gray-300 rounded text-sm focus:outline-none focus:ring-1 focus:ring-blue-500"
-                          />
-                        </div>
-                      )}
-                    </div>
-                  </>
-                )}
-                <button onClick={() => setCreateNewFiling(false)} className="text-sm text-gray-500 hover:underline mb-3">← Add to existing filing instead</button>
-              </>
-            ) : (
-              <>
-                <label className="block text-sm font-medium text-gray-700 mb-2">Select existing filing</label>
-                {filings.length === 0 ? (
-                  <p className="text-sm text-gray-400 mb-3">No filings yet for this case</p>
-                ) : (
-                  <div className="max-h-48 overflow-y-auto border border-gray-200 rounded-lg mb-3">
-                    {filings.map(f => (
-                      <div key={f.id}
-                        onClick={() => setSelectedFilingId(f.id)}
-                        className={`p-2 cursor-pointer text-sm ${selectedFilingId === f.id ? 'bg-blue-50 text-blue-800' : 'hover:bg-gray-50 text-gray-700'}`}>
-                        <span className="text-xs text-gray-400 mr-2">{f.filingType}</span>{f.title}
-                      </div>
-                    ))}
-                  </div>
-                )}
-                <button onClick={() => setCreateNewFiling(true)} className="text-sm text-blue-600 hover:underline mb-3">+ Create new filing instead</button>
-              </>
-            )}
-
-            {dialogError && <p className="text-sm text-red-600 mb-3">{dialogError}</p>}
-            <div className="flex justify-end gap-2">
-              <button onClick={() => setShowFilingDialog(false)} className="px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 rounded-lg">Cancel</button>
-              <button onClick={handleAddToFiling} disabled={dialogLoading || (!createNewFiling && !selectedFilingId)}
-                className="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50">
-                {dialogLoading ? 'Adding...' : 'Add to Filing'}
-              </button>
-            </div>
-          </div>
-        </div>
+      {showFilingDialog && caseRecord && (
+        <AddFilingDialog
+          key={dialogFilePath}
+          caseId={caseRecord.id}
+          filePath={dialogFilePath}
+          filingTypes={FILING_TYPES}
+          filings={filings}
+          startWithNew={createNewFiling}
+          onClose={() => setShowFilingDialog(false)}
+          onAdded={(documentId) => setTrackedFiles(prev => ({
+            ...prev,
+            [dialogFilePath]: { status: 'QUEUED', fileName: dialogFilePath.split('/').pop() || dialogFilePath, documentId },
+          }))}
+          onFilingsChanged={() => {
+            void loadFilings(true);
+            window.dispatchEvent(new Event('filings-changed'));
+          }}
+          addLog={addLog}
+          updateLog={updateLog}
+        />
       )}
 
       {/* Add as Exhibit Dialog */}

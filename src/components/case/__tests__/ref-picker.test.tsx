@@ -71,7 +71,7 @@ maybe('RefPicker', () => {
     });
 
     fireEvent.keyDown(input, { key: 'Enter' });
-    expect(onChange).toHaveBeenCalledWith('@person-roberts');
+    expect(onChange).toHaveBeenCalledWith('@person-roberts', 'Hon. Roberts');
   });
 
   it('renders auth-warning fallback on 401', async () => {
@@ -104,5 +104,91 @@ maybe('RefPicker', () => {
     fireEvent.change(input, { target: { value: 'manually-typed' } });
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(onChange).toHaveBeenCalledWith('@manually-typed');
+  });
+
+  describe('people list', () => {
+    const { render, screen, fireEvent, waitFor } = RTL;
+    // Names out of order, so the test sees the sort.
+    const MANY = Array.from({ length: 30 }, (_, i) => {
+      const n = String((i * 7) % 30).padStart(2, '0');
+      return { id: `person-${n}`, displayName: `Sample ${n}` };
+    });
+    const names = () => screen.getAllByText(/^Sample \d\d$/).map((e: HTMLElement) => e.textContent);
+    const pickerWith = (rows: unknown[], props = {}) => {
+      (global as any).fetch = jest.fn(async (url: string) => ({
+        ok: true,
+        status: 200,
+        json: async () =>
+          url.includes('courtId=') ? { personIds: ['@person-29'] }
+          : url.includes('/people/courts') ? { courts: [{ id: '@court-1', name: 'Sample Court' }] }
+          : { rows },
+      }));
+      const onChange = jest.fn();
+      const view = render(
+        <RefPicker refTarget="person" value={null} onChange={onChange} onClose={jest.fn()} {...props} />,
+      );
+      return { onChange, view };
+    };
+
+    it('shows all 30 people, sorted by name', async () => {
+      pickerWith(MANY);
+      await screen.findByText('Sample 00');
+      expect(names()).toEqual(MANY.map((p) => p.displayName).sort());
+    });
+
+    it('still cuts other lists to 8', async () => {
+      pickerWith(MANY.map((p) => ({ id: p.id, title: p.displayName })), { refTarget: 'motion' });
+      await waitFor(() => expect(names()).toHaveLength(8));
+    });
+
+    it('applies the exclude list and the court filter to a stored result', async () => {
+      const first = pickerWith(MANY);
+      await screen.findByText('Sample 00');
+      first.view.unmount();
+      pickerWith(MANY, { excludeIds: ['@person-00'] });
+      await screen.findByText('Sample 01');
+      expect(screen.queryByText('Sample 00')).toBeNull();
+      const court = await screen.findByText('Sample Court');
+      fireEvent.click(court);
+      await waitFor(() => expect(names()).toEqual(['Sample 29']));
+      fireEvent.click(court);
+      await waitFor(() => expect(names()).toHaveLength(29));
+      fireEvent.click(court);
+      await waitFor(() => expect(names()).toEqual(['Sample 29']));
+    });
+
+    it('gives the name with the id', async () => {
+      const { onChange } = pickerWith(MANY);
+      fireEvent.click(await screen.findByText('Sample 03'));
+      expect(onChange).toHaveBeenCalledWith('@person-03', 'Sample 03');
+    });
+
+    it('saves nothing for an unknown name, even when Enter comes before the search', async () => {
+      const { onChange } = pickerWith(MANY);
+      await screen.findByText('Sample 00');
+      const input = screen.getByPlaceholderText(/search person/i);
+      fireEvent.change(input, { target: { value: 'nobody' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await screen.findByText('No matches.');
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it('accepts a typed @id only when that record exists', async () => {
+      const { onChange } = pickerWith([]);
+      const input = screen.getByPlaceholderText(/search person/i);
+      fireEvent.change(input, { target: { value: '@person-gone' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect((global as any).fetch.mock.calls.join(' ')).toContain('person-gone'));
+      await RTL.act(async () => undefined);
+      expect(onChange).not.toHaveBeenCalled();
+
+      (global as any).fetch = jest.fn(async () => ({
+        ok: true, status: 200, json: async () => ({ rows: [{ id: 'person-far', displayName: 'Far Sample' }] }),
+      }));
+      fireEvent.change(input, { target: { value: '@person-far' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(onChange).toHaveBeenCalledWith('@person-far', 'Far Sample'));
+    });
   });
 });

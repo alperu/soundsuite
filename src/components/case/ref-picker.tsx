@@ -73,7 +73,8 @@ export interface RefPickerProps {
   scopeCaseId?: string;
   /** Current value. For multi, an array of '@<id>' strings. */
   value: string | string[] | null;
-  onChange(next: string | string[] | null): void;
+  /** `pickedName` is the name of the record just picked, when it is known. */
+  onChange(next: string | string[] | null, pickedName?: string): void;
   onClose(): void;
   /** Anchor element rect so the popover can position itself. */
   anchorRect?: DOMRect | null;
@@ -468,6 +469,8 @@ async function fetchResults(
   scopeCaseId: string | undefined,
   q: string,
   signal?: AbortSignal,
+  /** Read this one record instead of the list. */
+  id?: string,
 ): Promise<FetchOutcome> {
   // fileRef picker: route to the case-scoped Document endpoint instead of
   // Haystack /read. Requires a known case context — without scopeCaseId we
@@ -489,14 +492,14 @@ async function fetchResults(
     // motion/doc/motionAttachment/hearing are now case-scoped via scopeFilter
     // (Task #4), so the candidate set is bounded by case size (typically
     // <100). Lift the cap to 200 so all in-case rows fit. Person is global
-    // but small in practice (judges/lawyers per case), 100 is plenty.
+    // and the list shows everyone, so the cap is only a safety limit.
     const fetchLimit =
       refTarget === 'court' ? 400 :
       refTarget === 'motion' || refTarget === 'doc' ||
         refTarget === 'motionAttachment' || refTarget === 'hearing' ? 200 :
-      refTarget === 'person' ? 100 :
+      refTarget === 'person' ? 1000 :
       50;
-    const grid: HaysonGrid = await haystackRead({ filter, limit: fetchLimit });
+    const grid: HaysonGrid = await haystackRead({ filter, id, limit: fetchLimit });
     if (signal?.aborted) {
       return { results: [], unauthorized: false };
     }
@@ -529,7 +532,7 @@ async function fetchResults(
     const mapped = scopedRows.map((r) => labelRow(refTarget, r));
     // Client-side narrow by q so the user can type to filter the cached set.
     const narrowed = q ? mapped.filter((m) => clientSideQueryMatch(m, q)) : mapped;
-    return { results: narrowed.slice(0, 8), unauthorized: false };
+    return { results: narrowed, unauthorized: false };
   } catch (e) {
     if ((e as { name?: string })?.name === 'AbortError') {
       return { results: [], unauthorized: false };
@@ -727,10 +730,25 @@ export function RefPicker({
       activeCourtId ?? undefined,
       debounced,
     );
+    // Stored and fresh results take the same path. The cut comes last, so it
+    // never hides a row that the filters would have kept.
+    const show = (all: RefResult[]) => {
+      const excludeSet = new Set(excludeIds ?? []);
+      let rows = all.filter((r) => !excludeSet.has(r.id));
+      if (refTarget === 'person') {
+        if (activeCourtId && courtPersonIds) rows = rows.filter((r) => courtPersonIds.has(r.id));
+        rows = [...rows].sort((a, b) => a.primary.localeCompare(b.primary));
+      } else if (!(refTarget === 'doc' && scopeCaseId)) {
+        // People show in full. The case document list has its own cut.
+        rows = rows.slice(0, 8);
+      }
+      setResults(rows);
+      setHighlight(0);
+    };
     const cached = cacheGet(key);
     if (cached) {
-      setResults(cached);
-      setHighlight(0);
+      setLoading(false);
+      show(cached);
       return;
     }
     const ctl = new AbortController();
@@ -739,16 +757,7 @@ export function RefPicker({
       .then((out) => {
         if (ctl.signal.aborted) return;
         setUnauthorized(out.unauthorized);
-        const excludeSet = new Set(excludeIds ?? []);
-        let filtered = excludeSet.size > 0
-          ? out.results.filter((r) => !excludeSet.has(r.id))
-          : out.results;
-        // Court intersect — only for person picker with an active court chip.
-        if (refTarget === 'person' && activeCourtId && courtPersonIds) {
-          filtered = filtered.filter((r) => courtPersonIds.has(r.id));
-        }
-        setResults(filtered);
-        setHighlight(0);
+        show(out.results);
         // Cache the unfiltered set so a sibling picker without the same
         // exclusion still benefits.
         if (!out.unauthorized) cachePut(key, out.results);
@@ -813,10 +822,11 @@ export function RefPicker({
   }, [onClose]);
 
   const select = useCallback(
-    (id: string) => {
+    (id: string, name?: string) => {
       if (!id) return;
       const next = addToValue(value, id, multi);
-      onChange(next);
+      if (name) onChange(next, name);
+      else onChange(next);
       if (multi) {
         setQuery('');
       } else {
@@ -831,6 +841,18 @@ export function RefPicker({
       onChange(removeFromValue(value, id, multi));
     },
     [value, multi, onChange],
+  );
+
+  /** Accept a typed `@id` only when that record exists. */
+  const selectTyped = useCallback(
+    async (id: string) => {
+      if (excludeIds?.includes(id)) return;
+      const out = await fetchResults(refTarget, [], undefined, scopeCaseId, '', undefined, id);
+      const found = out.results.find((r) => r.id === id);
+      // The user can close the picker while the read runs.
+      if (found && popRef.current) select(found.id, found.primary);
+    },
+    [refTarget, scopeCaseId, excludeIds, select],
   );
 
   const onKey = useCallback(
@@ -867,16 +889,14 @@ export function RefPicker({
       }
       if (e.key === 'Enter') {
         e.preventDefault();
+        const typed = query.trim();
         const r = results[highlight];
-        if (r) select(r.id);
-        else if (query.trim()) {
-          const typed = query.trim();
-          const id = typed.startsWith('@') ? typed : `@${typed}`;
-          select(id);
-        }
+        // The list can still be the one for the text before this.
+        if (r && clientSideQueryMatch(r, typed)) select(r.id, r.primary);
+        else if (typed.startsWith('@')) void selectTyped(typed);
       }
     },
-    [query, chips, removeChip, unauthorized, results, highlight, select, onClose],
+    [query, chips, removeChip, unauthorized, results, highlight, select, selectTyped, onClose],
   );
 
   const placeholderHint = unauthorized
@@ -1042,7 +1062,7 @@ export function RefPicker({
                 <button
                   type="button"
                   onMouseEnter={() => setHighlight(i)}
-                  onClick={() => select(r.id)}
+                  onClick={() => select(r.id, r.primary)}
                   className={`w-full text-left px-2 py-1 flex flex-col gap-0.5 ${
                     i === highlight ? 'bg-blue-50' : isSelected ? 'bg-emerald-50' : 'hover:bg-gray-50'
                   }`}

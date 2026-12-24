@@ -1,6 +1,6 @@
 # "Filed by" and "Filed on" in the Add New Filing dialog
 
-**Status:** Proposed · **Effort:** M · **Priority:** P0 · **Created:** 2026-12-24
+**Status:** Done 2026-12-24; the hand check of the motion and document pickers is open · **Effort:** M · **Priority:** P0 · **Created:** 2026-12-24
 **Plan:** [`../PLAN-case-tags-and-persona-picker.md`](../PLAN-case-tags-and-persona-picker.md)
 **Depends on:** [70](./70-tag-panel-saves-only-changes.md), [71](./71-filed-by-slot-and-ref-names.md), [72](./72-one-filed-date.md)
 
@@ -49,14 +49,14 @@ starts at that step.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Put the three steps in one function outside the page, so tests can run it with fake calls. | ☐ |
-| 2 | Keep the new filing id for a retry. If the user changed the type or title since, update that filing. | ☐ |
-| 3 | Add the fields. Put the picker inside the white box of the dialog, which stops clicks from closing it (`[caseNumber]/page.tsx:1994`). | ☐ |
-| 4 | Give the picker's `onChange` the name as well as the id. Show the name in the dialog. | ☐ |
-| 5 | Picker, for people: sort by name, show all matches in the scroll list, and cut last. Apply the exclude list and court filter to stored results too. | ☐ |
-| 6 | Picker: accept typed text on Enter only if it starts with `@` and that record exists. | ☐ |
-| 7 | Detection fills only fields the user has not touched. Ignore its answer if the dialog now shows another file. | ☐ |
-| 8 | When the type changes and a field goes away, drop its value. Do not send it. | ☐ |
+| 1 | Put the three steps in one function outside the page, so tests can run it with fake calls. | ✅ `addFiling` in `src/lib/filings/add-filing.ts`. The dialog is now `src/components/case/add-filing-dialog.tsx` |
+| 2 | Keep the new filing id for a retry. If the user changed the type or title since, update that filing. | ✅ |
+| 3 | Add the fields. Put the picker inside the white box of the dialog, which stops clicks from closing it (`[caseNumber]/page.tsx:1994`). | ✅ |
+| 4 | Give the picker's `onChange` the name as well as the id. Show the name in the dialog. | ✅ |
+| 5 | Picker, for people: sort by name, show all matches in the scroll list, and cut last. Apply the exclude list and court filter to stored results too. | ✅ The picker now reads up to 1000 people |
+| 6 | Picker: accept typed text on Enter only if it starts with `@` and that record exists. | ✅ Without API access (401) the picker still takes typed text, as its own message says |
+| 7 | Detection fills only fields the user has not touched. Ignore its answer if the dialog now shows another file. | ✅ The type stays locked during detection. A new file gets a new dialog |
+| 8 | When the type changes and a field goes away, drop its value. Do not send it. | ✅ This also drops the volume and the supplemental mark |
 
 ## Risks
 
@@ -65,22 +65,21 @@ starts at that step.
 - **Do not show a side in this dialog.** With no roles stored, an opposing lawyer would get
   `thirdParty` (plan, question 6).
 - **The picker serves other tags too.** Run its tests, and check motion and document pickers by hand.
-- **The server may have more than 100 people.** The picker loads 100 (`ref-picker.tsx:497`). Count them,
-  and raise the limit or search on the server if needed.
+- **The server may have more than 100 people.** The picker loaded 100. It now loads up to 1000.
 
 ## Acceptance
 
-| Check | Expected | Today |
+| Check | Expected | Now |
 |---|---|---|
-| Add an invented Response with both fields set | One filing, one document, `authoredBy` and `filedOn` saved, no side marker stored | Fails: no such fields |
-| The same for an invented Motion | `authoredBy` is on the Motion row | Fails |
-| Make parsing fail once, then retry | One filing exists | Fails: two |
-| Make the tag save fail once, then retry | One filing exists, tags saved, no second parse | Fails: no such step |
-| Type a title while detection runs | The typed title stays | Fails |
-| Pick "Jane Sample" | The dialog shows "Jane Sample", not an id | Fails |
-| 30 invented people, no search text | The list shows all 30 | Fails: 8 |
-| Type an unknown name and press Enter | Nothing is saved | Fails |
-| Leave all new fields empty | Works as today, with no tag save | Passes today |
+| Add an invented Response with both fields set | One filing, one document, `authoredBy` and `filedOn` saved, no side marker stored | Passes; was a failure |
+| The same for an invented Motion | `authoredBy` is on the Motion row | Passes; was a failure |
+| Make parsing fail once, then retry | One filing exists | Passes; was a failure |
+| Make the tag save fail once, then retry | One filing exists, tags saved, no second parse | Passes; was a failure |
+| Type a title while detection runs | The typed title stays | Passes; was a failure |
+| Pick "Jane Sample" | The dialog shows "Jane Sample", not an id | Passes; was a failure |
+| 30 invented people, no search text | The list shows all 30 | Passes; was a failure |
+| Type an unknown name and press Enter | Nothing is saved | Passes; was a failure |
+| Leave all new fields empty | Works as today, with no tag save | Passes |
 
 ## Out of scope
 
