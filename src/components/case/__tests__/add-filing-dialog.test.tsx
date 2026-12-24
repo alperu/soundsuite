@@ -52,7 +52,7 @@ function open(props: Partial<React.ComponentProps<typeof AddFilingDialog>> = {})
     <AddFilingDialog
       caseId="c1"
       filePath="/x/motion.pdf"
-      filingTypes={['Motion', 'Response', 'Order', "Reporter's Record"]}
+      filingTypes={['Motion', 'Response', 'Order', "Clerk's Record", "Reporter's Record"]}
       filings={[{ id: 'old', filingType: 'Motion', title: 'Old one' }]}
       startWithNew
       onClose={onClose}
@@ -181,6 +181,32 @@ describe('AddFilingDialog', () => {
     expect(sent(/\/filings$/)[0].body).toMatchObject({ filingType: 'Motion', volumeNumber: null });
     expect(sent(/\/commit/, 'PUT')).toHaveLength(0);
   });
+
+  // A citation takes its volume and "Supp." from these fields.
+  it.each([["Clerk's Record", 'clerksRecord'], ["Reporter's Record", 'reportersRecord']])(
+    'saves the volume and the supplement of a %s once, also after a failed parse', async (type, kind) => {
+      fail.parse = 1;
+      open();
+      await detected();
+      fireEvent.change(typeSelect(), { target: { value: type } });
+      fireEvent.change(screen.getByLabelText('Volume Number'), { target: { value: '3' } });
+      fireEvent.click(screen.getByLabelText('Supplemental Record'));
+      fireEvent.change(screen.getByLabelText('Order:'), { target: { value: '2' } });
+      fireEvent.change(screen.getByLabelText('Filed on'), { target: { value: '2020-01-02' } });
+      submit();
+      await screen.findByText(/could not parse the file/i);
+      submit();
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(sent(/\/filings$/).map((c) => c.body)).toEqual([
+        { filingType: type, title: 'Found title', volumeNumber: 3, isSupplemental: true, supplementalOrder: 2 },
+      ]);
+      expect(sent(/\/filings\/f1$/, 'PATCH')).toHaveLength(0);
+      const [commit, ...more] = sent(/\/commit/, 'PUT');
+      expect(more).toEqual([]);
+      expect(JSON.stringify(commit.body)).toContain(kind);
+      expect(JSON.stringify(commit.body)).not.toMatch(/volume|supplemental/);
+    },
+  );
 
   it('adds to an existing filing with no new filing and no tag save', async () => {
     open({ startWithNew: false });
