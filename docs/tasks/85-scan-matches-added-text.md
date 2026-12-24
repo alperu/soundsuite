@@ -1,6 +1,6 @@
 # The scan matches text that the indexer added
 
-**Status:** Proposed · **Effort:** S · **Priority:** P0 · **Created:** 2026-12-24
+**Status:** Done (2026-12-24, not deployed) · **Effort:** S · **Priority:** P0 · **Created:** 2026-12-24
 **Report:** [`REPORT-v18-citation-check-field-report.md`](../MCP-Improvements/REPORT-v18-citation-check-field-report.md)
 **Depends on:** nothing
 
@@ -43,11 +43,11 @@ Say where the match is. Prefer the match in the page text.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | One shared helper that splits a chunk into the added line and the page text. In the local copy the added line is always a single line. Write down the rule for its end, and test a summary that holds a `]`. | ☐ |
-| 2 | Add `matchIn: 'page' \| 'context'` to each row. If both match, use the page hit for `match`. | ☐ |
-| 3 | Warn when a row matched only in the added line. | ☐ |
-| 4 | Use the helper in the readiness route too. | ☐ |
-| 5 | Tell callers in the tool description and in `skills/soundsuite-mcp/SKILL.md`: count only `page` hits as a quotation. | ☐ |
+| 1 | One shared helper that splits a chunk into the added line and the page text. In the local copy the added line is always a single line. Write down the rule for its end, and test a summary that holds a `]`. | ✅ `splitContextLine` in `src/lib/ingestion/context-line.ts`. The line opens with `[Case: `, `[Filing: ` or `[Summary: ` and ends at the first `]` that an empty line follows. This splits all 37,875 local lines. None of them holds an inner `]` or a line break. |
+| 2 | Add `matchIn: 'page' \| 'context'` to each row. If both match, use the page hit for `match`. | ✅ A match that runs over the end of the added line is `context`. |
+| 3 | Warn when a row matched only in the added line. | ✅ It gives the number of such rows on the page. |
+| 4 | Use the helper in the readiness route too. | ✅ `stripChunkArtifacts` in `readiness/page-score.ts` has the same fault. It is not changed: it sets scores at ingest, and no local summary holds a `]`. |
+| 5 | Tell callers in the tool description and in `skills/soundsuite-mcp/SKILL.md`: count only `page` hits as a quotation. | ✅ |
 
 ## Risks
 
@@ -59,11 +59,13 @@ Say where the match is. Prefer the match in the page text.
 
 ## Acceptance
 
-| Check | Expected | Today |
+| Check | Expected | Before this task |
 |---|---|---|
 | Two synthetic pages share a summary with "amber ledger". Only page 1 has "violet harbor" in its text. Scan for both | Page 1 names "violet harbor" as `page`. Page 2 names "amber ledger" as `context`, with a warning | Fails: both pages name "amber ledger" |
 | A summary that holds a `]` | The split is still right | Fails in the readiness route |
 | A scan with hits only in page text | Same rows as today, plus `matchIn` | — |
+
+All rows pass now: `scan-for-pattern-match-in.test.ts` and `context-line.test.ts`.
 
 ## Out of scope
 

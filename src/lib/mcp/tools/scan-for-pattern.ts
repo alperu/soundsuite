@@ -6,6 +6,7 @@ import {
   ToolConfigEntry,
 } from '../tool-types';
 import { SearchQuery, SearchResult, MatchQuery, Operator } from '../../vector/vector-store';
+import { splitContextLine } from '../../ingestion/context-line';
 import { buildRecordCitationInput } from '../../citations/record-citation-input';
 import { attachMotionIds } from '../motion-resolution';
 import { resolveCaseScope, caseScopeFilter, caseScopeIds } from '../case-scope';
@@ -60,6 +61,10 @@ export interface ScanForPatternResult {
     document: string;
     page: number;
     match: string;
+    /** Where `match` is. `page` = the document's own text. `context` = only the
+     *  line the indexer added before it (case, filing type, summary), which is
+     *  not on the page. Absent when nothing in the row matched. */
+    matchIn?: 'page' | 'context';
     citation?: string;
     citationShort?: string;
     filingType?: string;
@@ -683,8 +688,11 @@ export class ScanForPatternTool extends BaseMCPTool<
         'default) — a bag-of-words hit is never presented as a match. A literal space ' +
         'matches across a printed transcript line number, and curly quotes, dashes and ' +
         'diacritics are folded on both sides of the comparison, so a phrase pasted out ' +
-        'of a brief still finds the corpus form.',
-      version: '1.7.0',
+        'of a brief still finds the corpus form. ' +
+        '`matchIn` says where the match is: "page" is document text; "context" is only the ' +
+        'line the indexer added (case, filing type, summary) and is NOT on the page. Count ' +
+        'only "page" rows as a quotation.',
+      version: '1.8.0',
       category: 'search',
       inputSchema: {
         type: 'object',
@@ -1275,7 +1283,11 @@ export class ScanForPatternTool extends BaseMCPTool<
     // actually returned — those are the only ones anyone will cite.
     if (prepared.lineTolerant && prepared.strictRegex && limitedResults.length > 0) {
       const strict = prepared.strictRegex;
-      const crossed = limitedResults.some((r) => !strict.test(foldFor(r.text)));
+      const crossed = limitedResults.some((r) => {
+        // The page text is what a caller quotes, so check the break there when it matches.
+        const { page } = splitContextLine(r.text);
+        return !strict.test(foldFor(matchesPattern(page) ? page : r.text));
+      });
       if (crossed) {
         warnings.push(
           'At least one match on this page spans a printed transcript line number: it ' +
@@ -1313,29 +1325,44 @@ export class ScanForPatternTool extends BaseMCPTool<
         // space and then sliced out of the RAW text via the offset map. The
         // operator must see and cite what the document actually says.
         let matchedText = '';
-        const { text: haystack, map } = foldEnabled
-          ? foldWithMap(result.text)
-          : { text: result.text, map: null as number[] | null };
-        const sliceRaw = (m: RegExpExecArray): string => {
+        let matchIn: 'page' | 'context' | undefined;
+        const findIn = (raw: string, re: RegExp): string | null => {
+          const { text: haystack, map } = foldEnabled
+            ? foldWithMap(raw)
+            : { text: raw, map: null as number[] | null };
+          const m = re.exec(haystack);
+          if (!m) return null;
           const start = map ? map[m.index] : m.index;
           const end = map ? map[m.index + m[0].length] : m.index + m[0].length;
-          return result.text.slice(start, end);
+          return raw.slice(start, end);
+        };
+        // The page text first: a hit in the added line is not on the page, and
+        // it must not hide the real one (docs/tasks/85). The whole text comes
+        // last, for a match that runs over the end of the added line.
+        const { context: addedLine, page: pageText } = splitContextLine(result.text);
+        const locate = (patterns: RegExp[]): void => {
+          for (const [raw, where] of [
+            [pageText, 'page'], [addedLine, 'context'], [result.text, 'context'],
+          ] as const) {
+            for (const re of patterns) {
+              const hit = findIn(raw, re);
+              if (hit === null) continue;
+              matchedText = hit;
+              matchIn = where;
+              return;
+            }
+          }
         };
 
-        if (matchRegex) {
-          const m = matchRegex.exec(haystack);
-          if (m) matchedText = sliceRaw(m);
-        }
+        if (matchRegex) locate([matchRegex]);
         // Snippet fallback for a row the regex did not match (`mode: 'keyword'`).
         // It searches the same folded haystack the primary path does, so it
         // agrees with recall about spelling instead of missing a diacritic.
         if (!matchedText && keywords.length > 0) {
-          for (const kw of keywords) {
+          locate(keywords.map((kw) => {
             const folded = foldEnabled ? foldText(kw) : kw;
-            const kwRe = new RegExp(`\\b${folded.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
-            const m = kwRe.exec(haystack);
-            if (m) { matchedText = sliceRaw(m); break; }
-          }
+            return new RegExp(`\\b${escapeLiteral(folded)}\\b`, 'i');
+          }));
         }
 
         // The chunk row already carries case_id; fall back to the Document's
@@ -1362,6 +1389,7 @@ export class ScanForPatternTool extends BaseMCPTool<
           document: document?.fileName || 'Unknown',
           page: result.metadata.pageNumber,
           match: matchedText,
+          matchIn,
           citation: formatted.full,
           citationShort: formatted.short,
           filingType,
@@ -1382,6 +1410,15 @@ export class ScanForPatternTool extends BaseMCPTool<
         };
       }),
     );
+
+    const contextOnly = enrichedResults.filter((r) => r.matchIn === 'context').length;
+    if (contextOnly > 0) {
+      warnings.push(
+        `${contextOnly} of the ${enrichedResults.length} rows on this page match only in the context ` +
+        'line that the indexer adds to a chunk (case, filing type, summary) — `matchIn: "context"`. ' +
+        'That line is not on the page. Do not quote these rows or count them as uses of the phrase.',
+      );
+    }
 
     await attachMotionIds(context, enrichedResults, docFilingIds);
 

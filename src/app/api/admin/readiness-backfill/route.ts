@@ -21,6 +21,7 @@ import * as lancedb from '@lancedb/lancedb';
 import { prisma } from '@/lib/db/prisma';
 import { getConfig } from '@/lib/db/config';
 import { createLogger } from '@/lib/logger';
+import { splitContextLine } from '@/lib/ingestion/context-line';
 import { collectSignals } from '@/lib/ingestion/readiness/collect';
 import { computeReadiness } from '@/lib/ingestion/readiness/score';
 import { READINESS_MODEL_VERSION } from '@/lib/ingestion/readiness/types';
@@ -156,7 +157,7 @@ export async function POST(req: NextRequest) {
             // Strip the injected context header ("[Case: ... | Filing: ...]")
             // — it's an indexing artifact repeated in every chunk and skews
             // the repetition/entropy detectors.
-            const text = ((row.text as string) || '').replace(/^\[Case:[^\]]*\]\s*/g, '');
+            const text = splitContextLine((row.text as string) || '').page;
             pageText.set(p, (pageText.get(p) ?? '') + text + '\n');
           }
         }

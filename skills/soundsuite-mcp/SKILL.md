@@ -150,8 +150,13 @@ Recall is **self-reporting**. Every scan result carries:
   "warnings": [] }
 ```
 
-Scan rows carry `chunkId`, `match`, `blockType` and `headingPath` alongside the citation
-fields. `chunkId` is what you feed to `ss.widen()`. `limit` is client-supplied, not a server
+Scan rows carry `chunkId`, `match`, `matchIn`, `blockType` and `headingPath` alongside the
+citation fields.
+
+**Count only `matchIn: "page"` rows as a quotation.** Most chunks start with a line that the
+indexer added: `[Case: … | Filing: … | Summary: …]`. A row with `matchIn: "context"` matches only
+in that line. A model writes the summary, so the words may be in no document. `warnings[]` says
+how many rows on the page are like that. `chunkId` is what you feed to `ss.widen()`. `limit` is client-supplied, not a server
 cap; results paginate via `nextCursor`.
 
 ### Reading the verdict
