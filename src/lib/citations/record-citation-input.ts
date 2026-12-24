@@ -38,7 +38,7 @@ export interface CitationDocument {
 }
 
 /** True for a Reporter's Record filing type, which is cited by page and line. */
-function isReportersRecordType(filingType?: string): boolean {
+export function isReportersRecordType(filingType?: string): boolean {
   const ft = filingType?.toLowerCase();
   return !!ft && (ft.includes('reporter') || ft === 'rr');
 }

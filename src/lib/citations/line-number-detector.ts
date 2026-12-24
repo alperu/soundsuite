@@ -137,6 +137,25 @@ export function printedLineNumbers(text: string): PrintedLine[] {
 }
 
 /**
+ * The printed lines on which `text.slice(start, end)` starts and ends, or `null`
+ * when they are not clear. Each of the two must have its number on the same line,
+ * before the words: a column of numbers, or a number alone, can belong to the text
+ * above or below it. A wrong line is worse than no line.
+ */
+export function linesOfMatch(text: string, start: number, end: number): { first: number; last: number } | null {
+  const printed = printedLineNumbers(text);
+  const lineAt = (offset: number): number | undefined => {
+    const lineStart = text.lastIndexOf('\n', offset - 1) + 1;
+    const number = printed.find((n) => n.start >= lineStart && n.start <= offset);
+    return number && !text.slice(lineStart, number.end).includes('\n') ? number.line : undefined;
+  };
+  const words = text.slice(start, end);
+  const first = lineAt(start + words.length - words.trimStart().length);
+  const last = lineAt(start + words.trimEnd().length - 1);
+  return first !== undefined && last !== undefined && first <= last ? { first, last } : null;
+}
+
+/**
  * Extract line numbers matching a regex pattern from text.
  */
 function extractWithPattern(text: string, pattern: RegExp): number[] {

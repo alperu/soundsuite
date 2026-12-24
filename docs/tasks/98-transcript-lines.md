@@ -1,6 +1,6 @@
 # Page and line for a transcript hit
 
-**Status:** Item 1 done (2026-12-24, not deployed), the rest proposed · **Effort:** M · **Priority:** P2 (item 1: P1) · **Created:** 2026-12-24
+**Status:** Items 1 to 3 done (2026-12-24, not deployed). Items 4, 5 and 6 need the user. Item 7 is open · **Effort:** M · **Priority:** P2 (item 1: P1) · **Created:** 2026-12-24
 **Report:** [`REPORT-v18-citation-check-field-report.md`](../MCP-Improvements/REPORT-v18-citation-check-field-report.md), recommendation 6
 **Depends on:** nothing. Shares code with [`28-server-side-speaker-attribution.md`](./28-server-side-speaker-attribution.md)
 
@@ -37,12 +37,16 @@ no line. **A wrong line is worse than no line.**
 | # | Item | Status |
 |---|---|---|
 | 1 | Put the page-number check in one shared function, and use it in the scan too. | ✅ `detectTranscriptLines` in `src/lib/citations/line-number-detector.ts`. Ingest and the three tools use it. Done with [task 101](./101-lock-rr-and-cr-citations.md). |
-| 2 | Add `matchLineStart` and `matchLineEnd`, read from the printed numbers around the match. Leave them out when unclear. Never return 0. | ☐ |
-| 3 | Add `lineBasis`, so a caller knows where the lines came from. | ☐ |
+| 2 | Add `matchLineStart` and `matchLineEnd`, read from the printed numbers around the match. Leave them out when unclear. Never return 0. | ✅ `linesOfMatch` in `line-number-detector.ts`. The number must stand on the same line, before the words. Only for a Reporter's Record. `patterns` gives each phrase its own lines. |
+| 3 | Add `lineBasis`, so a caller knows where the lines came from. | ✅ One value today: `printed-numbers`. |
 | 4 | Build citations from the cases of the returned rows, so a scan over all cases can show lines. The code comments call today's form intended, so agree on this first. | ☐ |
 | 5 | Check by eye, outside the repo, the 3 local volumes whose printed page seems to differ from the PDF page. If they do, their citations are wrong now. Fix that first. | ☐ |
 | 6 | Only after item 5: add `transcriptPage`, with a mark that says printed or worked out. | ☐ |
 | 7 | Later: use the stored page structure for pages with no printed numbers in the chunk. | ☐ |
+
+Local copy: 826 of 12,457 transcript chunks can give a line. In a sample of 64,736 words, 7,031 got one, and
+each agreed with the number at the start of its line. Most chunks hold no printed numbers, so most rows have
+no line. Item 7 is what would change that. The citation does not use these fields.
 
 ## Risks
 
@@ -55,8 +59,8 @@ no line. **A wrong line is worse than no line.**
 
 | Check | Expected | Today |
 |---|---|---|
-| A synthetic chunk with lines 1 to 25, phrase on lines 10 and 11 | 10 and 11 | Fails: no field |
-| A phrase that appears twice, with no printed numbers | No line fields | — |
+| A synthetic chunk with lines 1 to 25, phrase on lines 10 and 11 | 10 and 11 | Passes since item 2 |
+| A phrase that appears twice, with no printed numbers | No line fields | Passes |
 | PDF page 7, no stored range, text starts with `7` and two or more spaces | No line in the citation | Passes since item 1 |
 | A scan over all cases, with a mock case set to Texas | Same citation as the scoped scan | Fails: file name and page only |
 

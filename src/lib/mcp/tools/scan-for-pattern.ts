@@ -9,7 +9,8 @@ import { SearchQuery, SearchResult, MatchQuery, Operator, type VectorStore } fro
 import { keywordIndexGap } from '../../vector/keyword-index';
 import { guardClauses, keepInScope, outOfScopeWarning } from '../../vector/where-clause';
 import { splitContextLine } from '../../ingestion/context-line';
-import { buildRecordCitationInput } from '../../citations/record-citation-input';
+import { buildRecordCitationInput, isReportersRecordType } from '../../citations/record-citation-input';
+import { linesOfMatch } from '../../citations/line-number-detector';
 import { attachMotionIds } from '../motion-resolution';
 import { resolveCaseScope, caseScopeFilter, caseScopeIds } from '../case-scope';
 import { escapeLiteral, foldText, foldWithMap, preparePattern } from '../text-match';
@@ -85,14 +86,22 @@ export interface PhraseAnswer {
   chunkIds: string[];
 }
 
-interface PhraseMatch {
+/** The transcript lines of a match. Left out when they are not clear (docs/tasks/98). */
+interface MatchLines {
+  matchLineStart?: number;
+  matchLineEnd?: number;
+  /** The lines come from the numbers printed beside the match, in the chunk text. */
+  lineBasis?: 'printed-numbers';
+}
+
+interface PhraseMatch extends MatchLines {
   phrase: string;
   match: string;
   matchIn: 'page' | 'context';
 }
 
 export interface ScanForPatternResult {
-  results: Array<{
+  results: Array<MatchLines & {
     text: string;
     /** Id of the matched chunk. Feed it to `get_chunk_context` to read the
      *  passage that runs past this chunk's edge. */
@@ -515,7 +524,7 @@ function bodyIsAmbiguouslyRepeatable(body: string): boolean {
 }
 
 /** What a search adds to a row. `text` replaces the chunk text when it is cut. */
-interface RowMatch {
+interface RowMatch extends MatchLines {
   match: string;
   matchIn?: 'page' | 'context';
   text?: string;
@@ -531,12 +540,14 @@ interface RowMatch {
  * must not hide the real one (docs/tasks/85). The whole text comes last, for a
  * match that runs over the end of the added line.
  *
- * With `snippetChars`, `text` is the part of the page around the hit.
+ * With `snippetChars`, `text` is the part of the page around the hit. The lines are
+ * for a transcript only: other filings hold numbered lists that look the same.
  */
 function locateMatch(
   text: string,
   patterns: RegExp[],
   fold: boolean,
+  isTranscript: boolean,
   snippetChars?: number,
 ): RowMatch {
   const { context: addedLine, page } = splitContextLine(text);
@@ -553,9 +564,13 @@ function locateMatch(
       const at = (i: number) => (map ? map[i] : i);
       const start = at(m.index);
       const end = at(m.index + m[0].length);
+      const lines = isTranscript && matchIn === 'page' ? linesOfMatch(raw, start, end) : null;
       return {
         match: raw.slice(start, end),
         matchIn,
+        ...(lines
+          ? { matchLineStart: lines.first, matchLineEnd: lines.last, lineBasis: 'printed-numbers' as const }
+          : {}),
         ...(matchIn === 'page' ? cut(start, end) : cut(0, 0)),
       };
     }
@@ -662,7 +677,8 @@ const MAX_SNIPPET = 4000;
 
 /** Row fields that `fields` can name. */
 const ROW_FIELDS = [
-  'text', 'chunkId', 'document', 'page', 'match', 'matchIn', 'matches', 'citation', 'citationShort',
+  'text', 'chunkId', 'document', 'page', 'match', 'matchIn', 'matches', 'matchLineStart',
+  'matchLineEnd', 'lineBasis', 'citation', 'citationShort',
   'filingType', 'volumeNumber', 'caseNumber', 'caseId', 'motionId', 'filingSlug', 'documentId',
   'blockType', 'headingPath', 'speakers', 'tableMarkdown',
 ];
@@ -747,8 +763,10 @@ export class ScanForPatternTool extends BaseMCPTool<
         'only "page" rows as a quotation. With `pattern`, `match` names ONE hit: a row can hold ' +
         'the other branches of a `|` too. To check several phrases, send `patterns`: plain text, ' +
         'one answer for each in `phrases[]` (found, absent-over-index or not-reached), and every ' +
-        'phrase that a row holds in `matches`.',
-      version: '1.12.0',
+        'phrase that a row holds in `matches`. In a transcript, `matchLineStart` and `matchLineEnd` ' +
+        'are the lines of `match`, read from the numbers printed beside it. They are left out when ' +
+        'they are not clear. The lines in `citation` are those of the whole chunk.',
+      version: '1.13.0',
       category: 'search',
       inputSchema: {
         type: 'object',
@@ -1243,16 +1261,16 @@ export class ScanForPatternTool extends BaseMCPTool<
     }
 
     const crossed = new Set<string>();
-    const results = await this.enrichRows([...rows.values()], context, scopeIds, (text) => {
+    const results = await this.enrichRows([...rows.values()], context, scopeIds, (text, isTranscript) => {
       const matches: PhraseMatch[] = [];
       let first: RowMatch = { match: '' };
       for (const p of phrases) {
-        const hit = locateMatch(text, [p.regex!], fold, params.snippetChars);
-        const { match, matchIn } = hit;
+        const located = locateMatch(text, [p.regex!], fold, isTranscript, params.snippetChars);
+        const { text: _text, textCut: _textCut, matchIn, ...hit } = located;
         if (!matchIn) continue;
-        if (matchIn === 'page' && !first.matchIn) first = hit;
-        matches.push({ phrase: p.phrase, match, matchIn });
-        if (p.lineTolerant && !p.strictRegex!.test(fold ? foldText(match) : match)) crossed.add(p.phrase);
+        if (matchIn === 'page' && !first.matchIn) first = located;
+        matches.push({ phrase: p.phrase, ...hit, matchIn });
+        if (p.lineTolerant && !p.strictRegex!.test(fold ? foldText(hit.match) : hit.match)) crossed.add(p.phrase);
       }
       return { ...first, matches };
     });
@@ -1289,7 +1307,7 @@ export class ScanForPatternTool extends BaseMCPTool<
     rows: SearchResultRow[],
     context: ToolExecutionContext,
     scopeIds: string[],
-    locate: (text: string) => TMatch,
+    locate: (text: string, isTranscript: boolean) => TMatch,
   ) {
     // Per-case citation context (formatter + volume counts + docket number)
     // for every case in scope. `caseIds` gets the same quality `caseId` does;
@@ -1321,9 +1339,9 @@ export class ScanForPatternTool extends BaseMCPTool<
           docFilingIds.set(result.metadata.documentId, filingId);
         }
 
-        const located = locate(result.text);
         const citationInput = buildRecordCitationInput(result, document, caseCtx);
         const { filingType, volumeNumber, caseNumber } = citationInput;
+        const located = locate(result.text, isReportersRecordType(filingType));
         const formatted = caseCtx.formatter.format(citationInput);
 
         return {
@@ -1830,15 +1848,16 @@ export class ScanForPatternTool extends BaseMCPTool<
       }
     }
 
-    const enrichedResults = await this.enrichRows(limitedResults, context, scopeIds, (text) => {
-      const hit = locateMatch(text, matchRegex ? [matchRegex] : [], foldEnabled, params.snippetChars);
+    const enrichedResults = await this.enrichRows(limitedResults, context, scopeIds, (text, isTranscript) => {
+      const hit = locateMatch(
+        text, matchRegex ? [matchRegex] : [], foldEnabled, isTranscript, params.snippetChars);
       if (hit.match || keywords.length === 0) return hit;
       // Snippet for a row the regex did not match (`mode: 'keyword'`): the first
       // keyword, in the same folded text, so it agrees with recall about spelling.
       const byKeyword = locateMatch(text, keywords.map((kw) => {
         const folded = foldEnabled ? foldText(kw) : kw;
         return new RegExp(`\\b${escapeLiteral(folded)}\\b`, 'i');
-      }), foldEnabled, params.snippetChars);
+      }), foldEnabled, isTranscript, params.snippetChars);
       return byKeyword.match ? byKeyword : hit;
     });
 

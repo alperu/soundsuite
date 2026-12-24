@@ -156,7 +156,13 @@ citation fields.
 **Count only `matchIn: "page"` rows as a quotation.** Most chunks start with a line that the
 indexer added: `[Case: … | Filing: … | Summary: …]`. A row with `matchIn: "context"` matches only
 in that line. A model writes the summary, so the words may be in no document. `warnings[]` says
-how many rows on the page are like that. `chunkId` is what you feed to `ss.widen()`. `limit` is client-supplied, not a server
+how many rows on the page are like that.
+
+**Lines of a transcript match.** `matchLineStart` and `matchLineEnd` are the lines of `match`, read from the
+numbers printed beside it (`lineBasis: "printed-numbers"`). When the tool cannot be sure, it leaves them
+out: read the lines on the page. The lines in `citation` are those of the whole chunk, not of the match.
+
+`chunkId` is what you feed to `ss.widen()`. `limit` is client-supplied, not a server
 cap; results paginate via `nextCursor`.
 
 ### Reading the verdict
