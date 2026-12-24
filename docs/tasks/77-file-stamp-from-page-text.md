@@ -1,6 +1,6 @@
 # Read the file stamp on the pages where it is
 
-**Status:** Proposed. *The page-text counts are diagnosed, not verified.* · **Effort:** M · **Priority:** P1 · **Created:** 2026-12-24
+**Status:** Done 2026-12-24. Only the names in the clerk rule and the prompt are left (item 7) · **Effort:** M · **Priority:** P1 · **Created:** 2026-12-24
 **Plan:** [`../PLAN-case-tags-and-persona-picker.md`](../PLAN-case-tags-and-persona-picker.md)
 **Depends on:** [72](./72-one-filed-date.md), [76](./76-tag-status-for-the-case.md)
 
@@ -23,12 +23,19 @@ search covers the full document. It does not. It gets the short text that was pi
 | The first match wins, wherever it is | `src/app/api/cases/[id]/fill-haystack-tags/route.ts:544-555` |
 | The `signedOn` rule reads the first 4 pieces only | `src/lib/tag-fill/extractor.ts:654` |
 
-One reader measured the local data. A checker was refused the same read, so treat these as one person's
-count:
+Counted again on the local data (94 filings, 92 with a document), read-only:
 
-- 35 filings show a stamp in the full page text. The scan's text shows one in 5. It misses 31 of the 35.
-- Reading by place gave a date for 21 of 55 filings that had none.
-- In 3 of 10 filings with both, the page 1 date and the e-filing date differ, by 8 to 60 days.
+- 35 filings show a date with the old rules on the full page text. The scan's text shows 5. It misses 31
+  of the 35. The first count was right.
+- Reading by place gives one date for 14 of 58 filings that have none, and two dates for 1 more. The old
+  scan gave 2. The first count said 21 of 55.
+- Where a stamp and a receipt both exist (10 filings), the submitted time is the stamp's day in all 10. The
+  first count said that 3 of 10 differ. That does not hold.
+- The receipt also has a "Status as of" date. That is the delivery status. It is 1 to 6 days later in 11
+  of 28 filings. The old rules could take it as the filed date. The new rules do not.
+- Of 18 stored dates that the new rules can check, 17 agree. The other one is a "Status as of" date.
+- No local filing has an e-filing header with a date. That rule has only invented tests.
+- `signedOn`: the rules find nothing in the 11 local orders, on the first or the last pages.
 
 ## Approach
 
@@ -38,39 +45,40 @@ Read the stored page text, not the model's pieces, and look only where each kind
 |---|---|---|
 | Court stamp | 1 and 2 | High |
 | E-filing header | 1 and 2 | Medium |
-| E-filing receipt, "submitted" time | Last 3 | Low if there is no court stamp |
+| E-filing receipt, "submitted" time | Last 3 | Low |
 
 Never use the certificate of service date or the signature date as `filedOn`. If two sources disagree,
-return `conflict` with both. Do not choose.
+return `conflict` with both. Do not choose. When the user has stored one of the two, it is `confirmed`.
 
 ## Work
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Find where the page text is stored and how to read it by page. The reader named `PageCache`; this writer did not open it. | ☐ |
-| 2 | Repeat the three counts above, as numbers only. If the scan misses far fewer stamps than stated, lower this task's priority. | ☐ |
-| 3 | Move the date rules to page text, by place. | ☐ |
-| 4 | For the two record types, read pages 1 and 2 only. These volumes hold stamps of other filings. | ☐ |
-| 5 | Accept a stamp that names the court without THE, for example "FILED IN 1st COURT OF EXAMPLES 1/2/2020". | ☐ |
-| 6 | Read `signedOn` from the last pages too. | ☐ |
-| 7 | Replace the fixed names in the stamp rules with a general rule (plan, question 8). | ☐ |
-| 8 | Correct the comment at `fill-haystack-tags/route.ts:513-517`. | ☐ |
+| 1 | Find where the page text is stored and how to read it by page. `PageCache`, one row per page. Ingest deletes the rows with no saved structure (`ingestion-pipeline.ts`, `clearCheckpoint`), so the indexed chunks of the same page fill in. | ☑ |
+| 2 | Repeat the three counts above, as numbers only. If the scan misses far fewer stamps than stated, lower this task's priority. The counts are above. | ☑ |
+| 3 | Move the date rules to page text, by place. In `src/lib/tag-fill/filed-on.ts`. | ☑ |
+| 4 | For the two record types, read pages 1 and 2 only. These volumes hold stamps of other filings. | ☑ |
+| 5 | Accept a stamp that names the court without THE, for example "FILED IN 1st COURT OF EXAMPLES 1/2/2020". | ☑ |
+| 6 | Read `signedOn` from the last pages too, one page at a time. | ☑ |
+| 7 | Replace the fixed names in the stamp rules with a general rule (plan, question 8). Done for the date rule. The clerk rule, its tests and the prompt still hold names; they wait for the answer to question 8. | Partly |
+| 8 | Correct the comment at `fill-haystack-tags/route.ts:513-517`. | ☑ |
 
 ## Risks
 
 - **A wider search finds wrong dates.** On full text, the reader's test disagreed with the stored date
   in 8 of 19 filings, and 5 of those 8 were record volumes. That is why the rules go by place.
-- **Page text may be missing** for documents that were indexed long ago. Return `no-text`.
+- **Page text may be missing.** The chunks of that page fill in. With neither, the answer is `no-text`.
+- **`Filing.filingDate` still comes first** when the tag is empty, so a stamp is not compared with it.
 
 ## Acceptance
 
 | Check | Expected | Today |
 |---|---|---|
-| Invented 80-piece filing with a receipt on the last page | `filedOn` proposed as low, with no model call | Fails |
-| Invented record volume with another filing's stamp on page 40 | That date is not proposed | Must hold after the change |
-| Invented page with only a certificate of service | `missing` | Must hold after the change |
-| Stamp and receipt with different dates | `conflict`, with both shown | Fails |
-| "FILED IN 1st COURT OF EXAMPLES 1/2/2020" | 2020-01-02 | Fails |
+| Invented 80-piece filing with a receipt on the last page | `filedOn` proposed as low, with no model call | Passes |
+| Invented record volume with another filing's stamp on page 40 | That date is not proposed | Passes |
+| Invented page with only a certificate of service | `missing` | Passes |
+| Stamp and receipt with different dates | `conflict`, with both shown | Passes |
+| "FILED IN 1st COURT OF EXAMPLES 1/2/2020" | 2020-01-02 | Passes |
 
 ## Out of scope
 

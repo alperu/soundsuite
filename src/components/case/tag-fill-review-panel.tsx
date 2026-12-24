@@ -284,7 +284,7 @@ export function TagFillReviewPanel({
     if (!scan) return list;
     // Conflicts first, then proposals, then errors, then the rest.
     const rank = (g: (typeof list)[number]) =>
-      g.rows.some(isConflict) ? 0 : g.rows.length ? 1 : g.checks.some((c) => c.status === 'error') ? 2 : 3;
+      g.rows.some(isConflict) || g.checks.some((c) => c.found) ? 0 : g.rows.length ? 1 : g.checks.some((c) => c.status === 'error') ? 2 : 3;
     for (const g of list) g.rows.sort((a, b) => Number(isConflict(b)) - Number(isConflict(a)));
     return list.sort((a, b) => rank(a) - rank(b));
   }, [suggestions, allSuggestions, scan, statusFilter, tagFilter]);

@@ -18,6 +18,7 @@ import { AppConfig } from '@/lib/db/config';
 import { classifyFilingEntityKind } from '@/lib/filings/classify-entity-kind';
 import { dayOf } from '@/lib/filings/day';
 import { recoverTagObject } from '@/lib/haystack/refs';
+import { edgePages, type PageText } from './filed-on';
 
 /**
  * Allowed haystack tag fields. Mirrored from the route file so this module
@@ -83,6 +84,8 @@ export interface ResolvedFilingTarget {
   row: Record<string, unknown> | null;
   /** Primary Document id (largest text + filingId match), or null. */
   primaryDocumentId: string | null;
+  /** Pages of that Document, null when not known. */
+  pageCount: number | null;
   /** Filing.filingType — passed to the LLM prompt for context. */
   filingType: string;
 }
@@ -141,6 +144,7 @@ export async function loadFilingTargets(
     // proxy for "main filing PDF" vs. small attachments). Tie-break by most
     // recently updated.
     let primaryDocumentId: string | null = null;
+    let pageCount: number | null = null;
     try {
       const docs = await (prisma as any).document.findMany({
         where: { filingId: f.id },
@@ -157,6 +161,7 @@ export async function loadFilingTargets(
         });
         primaryDocumentId = docs[0].id;
       }
+      pageCount = docs[0]?.pageCount || null;
     } catch (err) {
       console.warn(`[tag-fill] loadFilingTargets: document.findMany failed for filing=${f.id}: ${err instanceof Error ? err.message : String(err)}`);
       primaryDocumentId = null;
@@ -169,6 +174,7 @@ export async function loadFilingTargets(
       model,
       row,
       primaryDocumentId,
+      pageCount,
       filingType: f.filingType,
     });
   }
@@ -234,6 +240,41 @@ export async function loadChunks(
   // Re-sort the chosen ones by page order so the prompt reads naturally.
   picked.sort((a, b) => a.pageNumber - b.pageNumber || a.chunkIndex - b.chunkIndex);
   return picked;
+}
+
+// ─── Public: read the first and last pages of a document ────────────────────
+
+/**
+ * The text of the first and last pages, from the page store. Ingest keeps only
+ * some pages there, so the indexed chunks fill in for a page with no text.
+ */
+export async function loadEdgePages(
+  vectorStore: VectorStore | null,
+  documentId: string,
+  pageCount: number | null,
+): Promise<PageText[]> {
+  const wanted = edgePages(pageCount);
+  const text = new Map<number, string>();
+  try {
+    const rows = await (prisma as any).pageCache.findMany({
+      where: { documentId, pageNumber: { in: wanted } },
+      select: { pageNumber: true, text: true },
+    });
+    for (const r of rows) if (r.text?.trim()) text.set(r.pageNumber, r.text);
+  } catch (err) {
+    console.warn(`[tag-fill] page text of document=${documentId} not read: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const missing = wanted.filter((n) => !text.has(n));
+  if (missing.length > 0 && vectorStore) {
+    // `loadChunks` reads the same table and reports a failure.
+    const chunks = await vectorStore.findByDocument(documentId, 200, { pages: missing }).catch(() => []);
+    chunks.sort((a, b) => (a.metadata.chunkIndex ?? 0) - (b.metadata.chunkIndex ?? 0));
+    for (const c of chunks) {
+      const n = c.metadata.pageNumber ?? 0;
+      if (missing.includes(n)) text.set(n, [text.get(n), c.text].filter(Boolean).join('\n'));
+    }
+  }
+  return [...text].map(([pageNumber, t]) => ({ pageNumber, text: t })).sort((a, b) => a.pageNumber - b.pageNumber);
 }
 
 // ─── Public: build the LLM prompt ────────────────────────────────────────────
@@ -633,8 +674,9 @@ function monthNameToNumber(name: string): string | null {
 // ─── Public: deterministic signedOn detector ─────────────────────────────────
 
 /**
- * Scan up to the first 4 chunks for signature-date patterns common in Texas
- * state-court orders, decrees, and judgments.
+ * Scan up to the first 4 chunks, then each of the last pages, for
+ * signature-date patterns common in Texas state-court orders, decrees, and
+ * judgments.
  *
  * Patterns matched (in priority order):
  *   "SIGNED this 12th day of March, 2026"
@@ -647,8 +689,17 @@ function monthNameToNumber(name: string): string | null {
  */
 export function detectSignedOnDeterministic(
   chunks: ChunkExcerpt[],
+  lastPages: PageText[] = [],
 ): { iso: string; source: string; confidence: 'high' | 'medium' } | null {
-  const scanText = chunks.slice(0, 4).map((c) => c.text).join('\n');
+  // One page at a time, or an open signature line takes the date of the receipt after it.
+  for (const text of [chunks.slice(0, 4).map((c) => c.text).join('\n'), ...lastPages.map((p) => p.text)]) {
+    const found = findSignedOn(text);
+    if (found) return found;
+  }
+  return null;
+}
+
+function findSignedOn(scanText: string): { iso: string; source: string; confidence: 'high' | 'medium' } | null {
   if (!scanText.trim()) return null;
 
   // Pattern 1: "SIGNED this Nth day of Month, YYYY"

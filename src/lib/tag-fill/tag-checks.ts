@@ -20,6 +20,7 @@ export type TagReason =
   // Found by a rule or by the model.
   | 'same-value'
   | 'found'
+  | 'sources-differ'
   // Looked, and has no value to offer.
   | 'model-same-value'
   | 'not-found'
@@ -45,6 +46,13 @@ export interface TagCheck {
   status: TagStatus;
   reason?: TagReason;
   currentValue: unknown;
+  /** With `sources-differ`: each value in the document, best source first. */
+  found?: FoundValue[];
+}
+
+export interface FoundValue {
+  value: string;
+  source: string;
 }
 
 /**
@@ -53,7 +61,7 @@ export interface TagCheck {
  */
 export type TagOutcome =
   | { reason: TagReason; status?: undefined }
-  | { reason: TagReason; status: 'confirmed' | 'conflict' | 'proposed'; currentValue: unknown };
+  | { reason: TagReason; status: 'confirmed' | 'conflict' | 'proposed'; currentValue: unknown; found?: FoundValue[] };
 
 /** The status of an EMPTY tag, by reason. A stored value stays `set`. */
 const EMPTY_STATUS: Partial<Record<TagReason, TagStatus>> = {
@@ -104,7 +112,8 @@ export function checkTags(
         : outcome
           ? EMPTY_STATUS[outcome.reason] ?? 'missing'
           : 'not-checked');
-    checks.push({ filingId, kind, tag: spec.name, status, reason, currentValue: value ?? null });
+    const found = outcome?.status ? outcome.found : undefined;
+    checks.push({ filingId, kind, tag: spec.name, status, reason, currentValue: value ?? null, ...(found && { found }) });
   }
   return checks;
 }

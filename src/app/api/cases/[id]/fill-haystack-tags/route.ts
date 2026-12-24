@@ -8,6 +8,7 @@ import { dayOf } from '@/lib/filings/day';
 import {
   loadFilingTargets,
   loadChunks,
+  loadEdgePages,
   buildPrompt,
   extractFields,
   pickPrimary,
@@ -25,6 +26,7 @@ import {
   type ExtractedFields,
   type ResolvedFilingTarget,
 } from '@/lib/tag-fill/extractor';
+import { findFiledDates, lastPages, type FiledDate, type PageText } from '@/lib/tag-fill/filed-on';
 import {
   checkCaseTags,
   checkTags,
@@ -581,80 +583,27 @@ interface FilingFindings {
   outcomes: Map<string, TagOutcome>;
 }
 
-/**
- * Deterministic `filedOn` detection — runs before the LLM. Two sources:
- *   1. Parent Filing.filingDate (Prisma column) — only when the tag is empty.
- *   2. File-stamp regex against the first few chunks (clerk's office filing
- *      stamps follow a small set of formats: "FILED <date>", "Filed for
- *      Record on <date>", Texas District-Clerk stamps, etc.).
- *
- * Returns null when no source produces a date. Both are `medium`: neither
- * proves the date.
- */
-async function detectFiledOnDeterministic(
-  target: ResolvedFilingTarget,
-  chunks: ChunkExcerpt[],
-): Promise<{ iso: string; source: string; confidence: 'medium' } | null> {
-  // 1. Filing.filingDate, only when the tag is empty. A set tag is newer than
-  //    an old column, and the column can be a copy of an old tag.
-  if (readCurrentValue(target.row, 'filedOn') == null) {
-    try {
-      const filing = await (prisma as any).filing.findUnique({
-        where: { id: target.filingId },
-        select: { filingDate: true },
-      });
-      const iso = dayOf(filing?.filingDate);
-      if (iso) return { iso, source: `Filing.filingDate=${iso}`, confidence: 'medium' };
-    } catch {
-      /* best-effort — fall through to regex */
-    }
+const SOURCE_LABEL: Record<FiledDate['source'], string> = {
+  stamp: 'court stamp',
+  header: 'e-filing header',
+  receipt: 'e-filing receipt',
+};
+const SOURCE_CONFIDENCE = { stamp: 'high', header: 'medium', receipt: 'low' } as const;
+const sourceOf = (f: FiledDate) => `${SOURCE_LABEL[f.source]}, page ${f.pageNumber}`;
+
+/** The date column of the filing, only when the tag is empty. A set tag is newer
+ * than an old column, and the column can be a copy of an old tag. */
+async function filingDateDay(target: ResolvedFilingTarget): Promise<string | null> {
+  if (readCurrentValue(target.row, 'filedOn') != null) return null;
+  try {
+    const filing = await (prisma as any).filing.findUnique({
+      where: { id: target.filingId },
+      select: { filingDate: true },
+    });
+    return dayOf(filing?.filingDate);
+  } catch {
+    return null; // best effort: the page text can still have a date
   }
-
-  // 2. Regex over the FULL document. e-Filing systems often put the actual
-  //    file-stamp / submission timestamp on the last page in the eService
-  //    certificate (not the first page), so scanning only the first few
-  //    chunks misses real e-filed motions. Cost is small: the regex scan is
-  //    O(text-length) and bails on first match.
-  //    Order matters: try the most specific patterns first.
-  const stampPatterns: Array<{ re: RegExp; label: string }> = [
-    { re: /\bFiled\s+for\s+Record\s+(?:on\s+)?(\d{1,2}\/\d{1,2}\/\d{4})/i, label: 'Filed for Record' },
-    { re: /\bFiled\s+for\s+Record\s+(?:on\s+)?(\d{4}-\d{2}-\d{2})/i, label: 'Filed for Record' },
-    { re: /\bFILED\s+(?:on\s+)?(\d{1,2}\/\d{1,2}\/\d{4})/i, label: 'FILED' },
-    { re: /\bFILED\s+(?:on\s+)?(\d{4}-\d{2}-\d{2})/i, label: 'FILED' },
-    { re: /\bFILED:\s+(\d{1,2}\/\d{1,2}\/\d{4})/i, label: 'FILED:' },
-    { re: /\bFILED\s+IN\s+THE\s+\w[\w\s]*?\s+(\d{1,2}\/\d{1,2}\/\d{4})/i, label: 'FILED IN' },
-    { re: /\bCourt\s+Filing\s+Date:?\s+(\d{1,2}\/\d{1,2}\/\d{4})/i, label: 'Court Filing Date' },
-    { re: /\bCourt\s+Filing\s+Date:?\s+(\d{4}-\d{2}-\d{2})/i, label: 'Court Filing Date' },
-    // Texas e-filing eService certificate (last-page footer):
-    //   "Timestamp Submitted 5/13/2026 8:48:48 AM ... Status SENT"
-    //   "Status as of 5/13/2026 8:54 AM CST"
-    // The "Timestamp Submitted" form is the actual filer-side submission;
-    // the "Status as of" is the eService roll-up. Prefer Submitted.
-    { re: /Timestamp\s*Submitted\s*(\d{1,2}\/\d{1,2}\/\d{4})/i, label: 'eService Timestamp Submitted' },
-    { re: /Status\s*as\s*of\s*(\d{1,2}\/\d{1,2}\/\d{4})/i, label: 'eService Status as of' },
-    // Texas DC stamp: usually three-line — capture date alongside the
-    // "DISTRICT CLERK" or "Velva L. Price" / "Anne Lorentzen" name nearby.
-    { re: /(\d{1,2}\/\d{1,2}\/\d{4})\s+\d{1,2}:\d{2}\s+[AP]M\s+(?:DISTRICT\s+CLERK|VELVA|ANNE\s+LORENTZEN)/i, label: 'DC stamp' },
-  ];
-
-  // Scan all chunks (most documents are <30 chunks; few microseconds).
-  const scanText = chunks.map((c) => c.text).join('\n');
-  if (!scanText.trim()) return null;
-
-  for (const { re, label } of stampPatterns) {
-    const m = re.exec(scanText);
-    if (!m) continue;
-    const raw = m[1];
-    const iso = normalizeIsoDate(raw);
-    if (!iso) continue;
-    // Pull the surrounding ±60 chars as the source excerpt.
-    const start = Math.max(0, (m.index ?? 0) - 60);
-    const end = Math.min(scanText.length, (m.index ?? 0) + m[0].length + 60);
-    const source = `${label}: …${scanText.slice(start, end).trim().replace(/\s+/g, ' ')}…`;
-    return { iso, source, confidence: 'medium' };
-  }
-
-  return null;
 }
 
 /**
@@ -761,37 +710,54 @@ async function suggestForFiling(args: {
   }
   const text = noText === null ? 'read' : noText === 'index-closed' || noText === 'read-failed' ? 'error' : 'no-text';
 
+  // ─── First and last pages, for the date rules ────────────────────────────
+  // Not the chunks above: those are a short selection made for the model, and
+  // they leave out most stamps.
+  let pages: PageText[] = [];
+  if (target.primaryDocumentId && (aiFields.includes('filedOn') || aiFields.includes('signedOn'))) {
+    pages = await loadEdgePages(vectorStore, target.primaryDocumentId, target.pageCount);
+  }
+
   // ─── Deterministic `filedOn` ─────────────────────────────────────────────
   // The LLM is unreliable for date stamps — they're tiny, often in headers,
-  // and the model loses them under longer chunks. Run a regex pass against
-  // the first few chunks. If we get a date, drop filedOn from the AI list so
-  // the LLM doesn't waste tokens on it, and propose it when it differs.
+  // and the model loses them under longer chunks. When a rule finds a date,
+  // drop filedOn from the AI list, and propose the date when it differs.
   if (aiFields.includes('filedOn')) {
-    const detected = await detectFiledOnDeterministic(target, chunks);
-    if (detected) {
-      const current = readCurrentValue(target.row, 'filedOn');
-      const iso = normalizeIsoDate(detected.iso) ?? detected.iso;
-      if (valuesEqual(current, iso)) same('filedOn', current);
-      else {
-        propose({
-          filingId: target.filingId,
-          filingTitle: target.filingTitle,
-          field: 'filedOn',
-          currentValue: current ?? null,
-          proposedValue: iso,
-          proposedDisplay: iso,
-          sourceExcerpt: detected.source,
-          confidence: detected.confidence,
-        });
-      }
-      // Found, so the model has nothing to add, even when nothing changes.
-      aiFields = aiFields.filter((f) => f !== 'filedOn');
+    const current = readCurrentValue(target.row, 'filedOn');
+    const column = await filingDateDay(target);
+    const dates = column ? [] : findFiledDates(pages, {
+      pageCount: target.pageCount,
+      isRecord: target.kind === 'clerksRecord' || target.kind === 'reportersRecord',
+    });
+    if (dates.some((d) => valuesEqual(current, d.iso))) same('filedOn', current);
+    else if (dates.length > 1) {
+      // Two sources, two dates. The user decides, so there is no proposal.
+      outcomes.set('filedOn', {
+        reason: 'sources-differ',
+        status: 'conflict',
+        currentValue: current ?? null,
+        found: dates.map((d) => ({ value: d.iso, source: sourceOf(d) })),
+      });
+    } else if (column || dates.length === 1) {
+      const iso = column ?? dates[0].iso;
+      propose({
+        filingId: target.filingId,
+        filingTitle: target.filingTitle,
+        field: 'filedOn',
+        currentValue: current ?? null,
+        proposedValue: iso,
+        proposedDisplay: iso,
+        sourceExcerpt: column ? `Filing.filingDate=${iso}` : `${sourceOf(dates[0])}: …${dates[0].excerpt}…`,
+        confidence: column ? 'medium' : SOURCE_CONFIDENCE[dates[0].source],
+      });
     }
+    // Found, so the model has nothing to add, even when nothing changes.
+    if (outcomes.has('filedOn')) aiFields = aiFields.filter((f) => f !== 'filedOn');
   }
 
   // ─── Deterministic `signedOn` ─────────────────────────────────────────────
   if (aiFields.includes('signedOn')) {
-    const detected = detectSignedOnDeterministic(chunks);
+    const detected = detectSignedOnDeterministic(chunks, lastPages(pages, target.pageCount));
     if (detected) {
       const current = readCurrentValue(target.row, 'signedOn');
       const iso = normalizeIsoDate(detected.iso) ?? detected.iso;

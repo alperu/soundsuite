@@ -136,6 +136,20 @@ describe('the check without a model', () => {
     expect(screen.getAllByText(/other tag/).every((el) => !el.closest('details')!.open)).toBe(true);
   });
 
+  it('shows both dates at once when the document has two, and offers no checkbox', async () => {
+    const found = [
+      { value: '2020-01-05', source: 'court stamp, page 1' },
+      { value: '2020-01-02', source: 'e-filing receipt, page 80' },
+    ];
+    (rulesAnswer as any).checks[3] = { ...check('c', 'filedOn', 'conflict', 'sources-differ'), found };
+    await openPanel();
+    const titles = screen.getAllByRole('group').map((g) => g.getAttribute('aria-label')).filter((t) => t && t !== 'Panel view');
+    expect(titles[0]).toBe('c.pdf');
+    const line = screen.getByText('2020-01-05 (court stamp, page 1) or 2020-01-02 (e-filing receipt, page 80)');
+    expect(line.closest('details')).toBeNull();
+    expect(proposalBox('Accept filedOn for c.pdf')).toBeNull();
+  });
+
   it('filters by status and by tag, and acts only on the rows in view', async () => {
     (rulesAnswer as any).suggestions.push(proposal('b', 'signedOn'));
     (rulesAnswer as any).checks.push(check('b', 'signedOn', 'proposed', 'found'));

@@ -1,6 +1,6 @@
 /**
  * The tags of one filing that have no proposal, with a status and a reason.
- * Errors show at once. The rest is folded, because the list is long.
+ * Errors and conflicts show at once. The rest is folded, because the list is long.
  */
 import type { TagCheck, TagReason, TagStatus } from '@/lib/tag-fill/tag-checks';
 
@@ -19,6 +19,7 @@ export const STATUS_ORDER = Object.keys(STATUS_LABEL) as TagStatus[];
 const REASON: Record<TagReason, string> = {
   'same-value': 'the document has the same value',
   found: '',
+  'sources-differ': 'the document has two dates',
   'model-same-value': 'the AI model found the same value',
   'not-found': 'the AI model found nothing',
   'bad-value': 'the AI model gave a value that we cannot use',
@@ -57,18 +58,24 @@ export function TagCheckList({ checks, unfold, formatValue }: TagCheckListProps)
     const reason = c.reason && !(c.status === 'set' && c.reason === 'not-asked') ? REASON[c.reason] : '';
     const value = c.currentValue == null ? '' : formatValue(c.currentValue);
     return (
-      <li key={c.tag} data-testid="tag-check" data-check={`${c.tag} ${c.status}`} className="flex items-baseline gap-2 py-0.5 text-[11px]">
+      <li key={c.tag} data-testid="tag-check" data-check={`${c.tag} ${c.status}`} className="flex flex-wrap items-baseline gap-x-2 py-0.5 text-[11px]">
         <span className="shrink-0 font-mono text-gray-800">{c.tag}</span>
         {value && <span className="min-w-0 truncate text-gray-600" title={value}>{value}</span>}
-        <span className={`ml-auto shrink-0 text-right ${c.status === 'error' ? 'text-red-700' : 'text-gray-500'}`}>
+        <span className={`ml-auto shrink-0 text-right ${c.status === 'error' || c.found ? 'text-red-700' : 'text-gray-500'}`}>
           <span>{label}</span>
           {reason && <span>: {reason}</span>}
         </span>
+        {c.found && (
+          <span className="w-full text-gray-700">
+            {c.found.map((f) => `${formatValue(f.value)} (${f.source})`).join(' or ')}
+          </span>
+        )}
       </li>
     );
   };
-  const errors = unfold ? checks : checks.filter((c) => c.status === 'error');
-  const rest = unfold ? [] : checks.filter((c) => c.status !== 'error');
+  const atOnce = (c: TagCheck) => unfold || c.status === 'error' || !!c.found;
+  const errors = checks.filter(atOnce);
+  const rest = checks.filter((c) => !atOnce(c));
   return (
     <>
       {errors.length > 0 && <ul className="mt-1">{errors.map(line)}</ul>}

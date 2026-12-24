@@ -774,9 +774,13 @@ export class VectorStore {
    * and returns [] otherwise. This method bypasses that constraint.
    *
    * A failed read gives [], as if the document had no text. Pass `strict` to
-   * get the error instead.
+   * get the error instead. `pages` limits the read to those pages.
    */
-  async findByDocument(documentId: string, limit = 60, { strict = false } = {}): Promise<SearchResult[]> {
+  async findByDocument(
+    documentId: string,
+    limit = 60,
+    { strict = false, pages }: { strict?: boolean; pages?: number[] } = {},
+  ): Promise<SearchResult[]> {
     if (!this.db || !this.table) {
       if (strict) throw new Error('the chunk table is not open');
       return [];
@@ -784,7 +788,7 @@ export class VectorStore {
     try {
       const rows = await this.table
         .query()
-        .where(`document_id = "${documentId}"`)
+        .where(`document_id = "${documentId}"${pages ? ` AND page_number IN (${pages.join(', ')})` : ''}`)
         .limit(limit)
         .toArray();
       return rows.map((r) => this.rowToSearchResult(r));

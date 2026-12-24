@@ -71,7 +71,7 @@ function table() {
 
 const TABLES = [
   'case', 'filing', 'document', 'motion', 'motionAttachment', 'clerksRecord', 'reportersRecord',
-  'person', 'personRole', 'actionLog',
+  'person', 'personRole', 'actionLog', 'pageCache',
 ]
 
 /** Start with one empty case, an empty index, and a model that finds nothing. */
@@ -98,16 +98,19 @@ const MODEL: Record<string, string> = {
   "Reporter's Record": 'reportersRecord',
 }
 
-/** Add a filing with its own row, and a document when `text` is given. */
+/** Add a filing with its own row, and a document when `text` is given. `text` is
+ * the indexed text; `pages` is the stored text of each page. */
 export function addFiling(
   id: string,
   filingType: string,
-  opts: { row?: Record<string, unknown>; tags?: Record<string, unknown>; text?: string; filingDate?: Date | null } = {},
+  opts: { row?: Record<string, unknown>; tags?: Record<string, unknown>; text?: string; pages?: Record<number, string>; filingDate?: Date | null } = {},
 ) {
   db.filing.rows.push({ id, caseId: 'c1', filingType, title: `${id}.pdf`, filingDate: opts.filingDate ?? null })
   db[MODEL[filingType] ?? 'motionAttachment'].rows.push({ id, caseId: 'c1', tags: opts.tags ?? {}, ...opts.row })
   if (opts.text !== undefined) {
-    db.document.rows.push({ id: `doc-${id}`, filingId: id, pageCount: 1 })
+    const pages = Object.entries(opts.pages ?? {}).map(([n, text]) => ({ pageNumber: Number(n), text }))
+    for (const p of pages) db.pageCache.rows.push({ documentId: `doc-${id}`, ...p })
+    db.document.rows.push({ id: `doc-${id}`, filingId: id, pageCount: Math.max(1, ...pages.map((p) => p.pageNumber)) })
     texts[`doc-${id}`] = opts.text
   }
 }
