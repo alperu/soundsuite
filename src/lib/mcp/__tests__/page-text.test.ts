@@ -170,6 +170,8 @@ describe('transcript line numbers', () => {
   it('says when the words of two speakers are joined', () => {
     const two = [chunk(3, transcript(8, ['Q.  Did he see', 'A.  the lantern.', 'Q.  When?', 'A.  Noon.', 'Q.  Why?']))];
     expect(hits(two, 'did he see the lantern')).toEqual(['speaker-label@3']);
+    const bare = [chunk(3, transcript(8, ['Q Did he see', 'A the lantern.', 'Q When?', 'A Noon.', 'Q Why?']))];
+    expect(hits(bare, 'did he see the lantern')).toEqual(['speaker-label@3']);
   });
 
   it('crosses the first line number of the next page', () => {

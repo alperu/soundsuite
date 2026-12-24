@@ -188,11 +188,12 @@ cap; results paginate via `nextCursor`.
   linePermissive: true,          // default true  — a phrase may match across a printed line number
   fold: true,                    // default true  — quotes, dashes and diacritics folded before comparing
   limit, caseId, caseIds, cursor, documentId, pages, whereClauses,
+  ocrTolerant: false,            // default false — true forgives OCR spacing, plain text only
   fields, snippetChars }         // ask for less of each row
 ```
 
 **Ask for less.** 99 full rows are about 125 KB. With `fields: ["document","page","match"]` they are about
-10 KB. `snippetChars: 300` cuts `text` around the match and marks the row `textCut: true`. `matchIn`,
+10 KB. `snippetChars: 300` cuts `text` around the match and marks the row `textCut: true`. `matchIn`, `matchKind`,
 `warnings` and `nextCursor` always come. Without `text` you rely on `match`, so read the page before you quote.
 
 **Many phrases, one answer for each.** Do not join phrases with `|`: a row names one hit only, and a
@@ -251,6 +252,12 @@ Set `linePermissive: false` for a strict, contiguous-text match.
 name spelled without diacritics finds the spelling with them. **`text` and `match` come back
 raw**, never folded, so you cite what the document says. Set `fold: false` to hunt an exact
 glyph.
+
+**A phrase that you expected is not there?** Send it again with `ocrTolerant: true`. It allows a space beside
+punctuation, a speaker label after a line number, a word split at a line end, and hidden characters. Each row
+then has `matchKind`. **`"tolerant"` does not prove the exact words**, and it can join the words of two
+speakers: read the page. With `patterns`, `tolerantCount` says how many of `count` are only tolerant. It does
+not forgive a wrong letter.
 
 ### The coverage rule — why the regex form is often the *more* complete one
 

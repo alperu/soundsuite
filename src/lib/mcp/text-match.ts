@@ -226,8 +226,12 @@ export function foldQuoteText(raw: string): string {
  * many times, and then one regex takes 15 ms to build. Folded text needs only this.
  */
 const WORD = String.raw`A-Za-z0-9\u00C0-\u1FFF\u2C00-\u2DFF\u3040-\uD7FF\uF900-\uFDFF\uFE70-\uFEFC`;
-/** A speaker label at the start of a transcript turn, such as `Q.` or `MR. ROE:`, in small letters. */
-const SPEAKER_LABEL = String.raw`(?:(?:q|a|the (?:court|witness|reporter|clerk|bailiff)|(?:by )?(?:mr|ms|mrs|dr)\.? [${WORD}'-]+)\s*[.:]|[qa](?=\s{2}))`;
+/**
+ * A speaker label at the start of a transcript turn, such as `Q.`, `Q` or `MR. ROE:`, in
+ * small letters. It can also skip the word `a` that starts a numbered line, so a match
+ * that needs it is never exact.
+ */
+const SPEAKER_LABEL = String.raw`(?:(?:q|a|the (?:court|witness|reporter|clerk|bailiff)|(?:by )?(?:mr|ms|mrs|dr)\.? [${WORD}'-]+)\s*[.:]|[qa](?=\s))`;
 /** Between two letters of a word: nothing, a hidden character, or a hyphen at a line end. */
 const WORD_SPLIT = String.raw`(?:[\u00AD\u200B-\u200D\u2060\uFEFF]|-[ \t]*\r?\n\s*(?:\d{1,3}\s+)?)?`;
 

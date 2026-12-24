@@ -1,6 +1,6 @@
 # An opt-in match that forgives OCR spacing and hyphens
 
-**Status:** Proposed · **Effort:** M · **Priority:** P2 · **Created:** 2026-12-24
+**Status:** Done (2026-12-24, not deployed) · **Effort:** M · **Priority:** P2 · **Created:** 2026-12-24
 **Report:** [`REPORT-v18-citation-check-field-report.md`](../MCP-Improvements/REPORT-v18-citation-check-field-report.md), recommendation 7
 **Depends on:** [`90-shared-quote-and-page-text.md`](./90-shared-quote-and-page-text.md)
 
@@ -39,12 +39,12 @@ Add `ocrTolerant: true`, for plain phrases only. Try the exact match first. Mark
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Allow a label (`Q`, `A`, or a speaker) or a full stop after a line number. | ☐ |
-| 2 | Join a word split by a hyphen and a line break. | ☐ |
-| 3 | Ignore spaces around punctuation. | ☐ |
-| 4 | Always use a full scan in this mode. Keywords no longer cover the matches. | ☐ |
-| 5 | On a zero, list the rules that were tried. | ☐ |
-| 6 | Use the same rules for `near-match` in [task 91](./91-verify-citation.md). | ☐ |
+| 1 | Allow a label (`Q`, `A`, or a speaker) or a full stop after a line number. | ✅ `tolerantSource` in `src/lib/mcp/text-match.ts`. |
+| 2 | Join a word split by a hyphen and a line break. | ✅ Hidden characters in a word too. |
+| 3 | Ignore spaces around punctuation. | ✅ |
+| 4 | Always use a full scan in this mode. Keywords no longer cover the matches. | ✅ A regex, `mode: "keyword"` and `linePermissive: false` are refused with this option. |
+| 5 | On a zero, list the rules that were tried. | ✅ In `warnings[]`, for `pattern` and `patterns`. |
+| 6 | Use the same rules for `near-match` in [task 91](./91-verify-citation.md). | ✅ `verify_citation` uses the same function in a looser form: there the punctuation can differ too. |
 
 ## Risks
 
@@ -56,9 +56,17 @@ Add `ocrTolerant: true`, for plain phrases only. Try the exact match first. Mark
 
 | Check | Expected | Today |
 |---|---|---|
-| One synthetic chunk for each of the first three forms, with `ocrTolerant` | Found, marked `tolerant` | Fails |
+| One synthetic chunk for each of the first three forms, with `ocrTolerant` | Found, marked `tolerant` | Passes since item 1 |
 | The same without it | Same result as today | Passes; must stay so |
 | `the court` against `thecourt`, both modes | No match | Passes; must stay so |
+
+`patterns` gives the exact rows first and counts the others in `tolerantCount`. `fields` cannot remove
+`matchKind`.
+
+Local copy, phrases typed the way a person would: 40 of each form, first without the option and then with it. Label:
+0 and 40. Space before punctuation: 8 and 40. Split word: 1 and 40. Most local labels have no full stop
+(`12  Q beta`), so the rule takes both. 50 phrases over 40,837 chunks took up to 5 seconds, and 3.2 without
+the option.
 
 ## Out of scope
 

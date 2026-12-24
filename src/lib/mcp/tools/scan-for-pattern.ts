@@ -13,7 +13,7 @@ import { buildRecordCitationInput, isReportersRecordType } from '../../citations
 import { linesOfMatch } from '../../citations/line-number-detector';
 import { attachMotionIds } from '../motion-resolution';
 import { resolveCaseScope, caseScopeFilter, caseScopeIds } from '../case-scope';
-import { escapeLiteral, foldText, foldWithMap, preparePattern } from '../text-match';
+import { escapeLiteral, foldText, foldWithMap, preparePattern, tolerantSource } from '../text-match';
 import { getCorpusDenominator, provenAbsenceClause } from '../corpus-denominator';
 import { buildCaseCitationContexts, defaultCitationContext, type CaseCitationContext } from '../case-citation-context';
 
@@ -67,6 +67,8 @@ export interface ScanForPatternParams {
    * both sides (default `true`). Returned text is always the raw document text.
    */
   fold?: boolean;
+  /** Also match a plain phrase that differs in OCR spacing (docs/tasks/99). */
+  ocrTolerant?: boolean;
 }
 
 /** The answer for one entry of `patterns`. */
@@ -76,6 +78,8 @@ export interface PhraseAnswer {
   status: 'found' | 'absent-over-index' | 'not-reached';
   /** Chunks that hold the phrase in their page text. */
   count: number;
+  /** With `ocrTolerant`: how many of `count` hold it only by those rules. */
+  tolerantCount?: number;
   /** The scan stopped early, so the real count can be higher. */
   countIsMinimum?: true;
   /** More chunks hold it than `chunkIds` lists. */
@@ -94,14 +98,19 @@ interface MatchLines {
   lineBasis?: 'printed-numbers';
 }
 
-interface PhraseMatch extends MatchLines {
+/** With `ocrTolerant`: `tolerant` does not prove the exact words. */
+interface MatchKind {
+  matchKind?: 'exact' | 'tolerant';
+}
+
+interface PhraseMatch extends MatchLines, MatchKind {
   phrase: string;
   match: string;
   matchIn: 'page' | 'context';
 }
 
 export interface ScanForPatternResult {
-  results: Array<MatchLines & {
+  results: Array<MatchLines & MatchKind & {
     text: string;
     /** Id of the matched chunk. Feed it to `get_chunk_context` to read the
      *  passage that runs past this chunk's edge. */
@@ -523,8 +532,13 @@ function bodyIsAmbiguouslyRepeatable(body: string): boolean {
   return hasUnboundedQuantifier && !hasMandatoryAtom;
 }
 
+/** A plain phrase as the regex of `ocrTolerant`. It runs on text folded the same way. */
+function tolerantPattern(phrase: string, fold: boolean): RegExp {
+  return new RegExp(tolerantSource((fold ? foldText(phrase) : phrase).trim()), 'iu');
+}
+
 /** What a search adds to a row. `text` replaces the chunk text when it is cut. */
-interface RowMatch extends MatchLines {
+interface RowMatch extends MatchLines, MatchKind {
   match: string;
   matchIn?: 'page' | 'context';
   text?: string;
@@ -546,9 +560,13 @@ interface RowMatch extends MatchLines {
 function locateMatch(
   text: string,
   patterns: RegExp[],
-  fold: boolean,
-  isTranscript: boolean,
-  snippetChars?: number,
+  { fold, isTranscript, snippetChars, tolerant }: {
+    fold: boolean;
+    isTranscript: boolean;
+    snippetChars?: number;
+    /** Tried after `patterns`. Each hit then says which of the two found it. */
+    tolerant?: RegExp | null;
+  },
 ): RowMatch {
   const { context: addedLine, page } = splitContextLine(text);
   // Always from the page: the added line is not something to quote.
@@ -558,7 +576,7 @@ function locateMatch(
   };
   for (const [raw, matchIn] of [[page, 'page'], [addedLine, 'context'], [text, 'context']] as const) {
     const { text: haystack, map } = fold ? foldWithMap(raw) : { text: raw, map: null };
-    for (const re of patterns) {
+    for (const re of tolerant ? [...patterns, tolerant] : patterns) {
       const m = re.exec(haystack);
       if (!m) continue;
       const at = (i: number) => (map ? map[i] : i);
@@ -568,6 +586,7 @@ function locateMatch(
       return {
         match: raw.slice(start, end),
         matchIn,
+        ...(tolerant ? { matchKind: re === tolerant ? 'tolerant' as const : 'exact' as const } : {}),
         ...(lines
           ? { matchLineStart: lines.first, matchLineEnd: lines.last, lineBasis: 'printed-numbers' as const }
           : {}),
@@ -582,6 +601,22 @@ const CROSSED_LINE_WARNING =
   'At least one match on this page spans a printed transcript line number: it ' +
   'matched with line-number tolerance, not as contiguous text. Check the line ' +
   'break before quoting it. Pass `linePermissive: false` for strict spacing.';
+
+/** The rules of `ocrTolerant`, for a caller that got no match. */
+const OCR_RULES =
+  'A zero here covers the exact words and the OCR rules tried: a space beside punctuation; a line ' +
+  'number with a full stop or a speaker label after it; a word split by a hyphen at a line end; a ' +
+  'hidden character in a word. A wrong letter was not tried.';
+
+function tolerantWarning(rows: number): string {
+  return (
+    `${rows} of the rows match only by the OCR rules (\`matchKind: "tolerant"\`). That does not prove the ` +
+    'exact words, and such a match can join the words of two speakers. Read the page before you quote.'
+  );
+}
+
+/** Regex syntax. A pattern without it is plain text. */
+const REGEX_META = /[.*+?^${}()|[\]\\<>]|\\[bBdDwWsSn]/;
 
 /**
  * True when a regex reads like plain text: `$500 (net)` compiles, cannot match
@@ -622,6 +657,8 @@ interface ScanQueryIdentity {
   mode: 'phrase' | 'keyword';
   linePermissive: boolean;
   fold: boolean;
+  /** Left out when off, so that a cursor from before the option stays valid. */
+  ocrTolerant?: true;
 }
 
 /** Pass resolved defaults: an omitted `fold` and `fold: true` are one query. */
@@ -677,19 +714,19 @@ const MAX_SNIPPET = 4000;
 
 /** Row fields that `fields` can name. */
 const ROW_FIELDS = [
-  'text', 'chunkId', 'document', 'page', 'match', 'matchIn', 'matches', 'matchLineStart',
+  'text', 'chunkId', 'document', 'page', 'match', 'matchIn', 'matchKind', 'matches', 'matchLineStart',
   'matchLineEnd', 'lineBasis', 'citation', 'citationShort',
   'filingType', 'volumeNumber', 'caseNumber', 'caseId', 'motionId', 'filingSlug', 'documentId',
   'blockType', 'headingPath', 'speakers', 'tableMarkdown',
 ];
 
 /**
- * Keep the fields that the caller asked for. `matchIn` always stays: without it
- * a row that matches only in the added line looks like a quotation.
+ * Keep the fields that the caller asked for. `matchIn` and `matchKind` always stay:
+ * without them, a hit in the added line or by the OCR rules looks like a quotation.
  */
 function projectRows(rows: ScanForPatternResult['results'], fields?: string[]): ScanForPatternResult['results'] {
   if (!fields) return rows;
-  const keep = new Set([...fields, 'matchIn', ...(fields.includes('text') ? ['textCut'] : [])]);
+  const keep = new Set([...fields, 'matchIn', 'matchKind', ...(fields.includes('text') ? ['textCut'] : [])]);
   return rows.map((row) =>
     Object.fromEntries(Object.entries(row).filter(([key]) => keep.has(key))) as (typeof rows)[number]);
 }
@@ -766,7 +803,7 @@ export class ScanForPatternTool extends BaseMCPTool<
         'phrase that a row holds in `matches`. In a transcript, `matchLineStart` and `matchLineEnd` ' +
         'are the lines of `match`, read from the numbers printed beside it. They are left out when ' +
         'they are not clear. The lines in `citation` are those of the whole chunk.',
-      version: '1.13.0',
+      version: '1.14.0',
       category: 'search',
       inputSchema: {
         type: 'object',
@@ -865,13 +902,22 @@ export class ScanForPatternTool extends BaseMCPTool<
               'the corpus spelling. Returned text is always raw. Set false to hunt an ' +
               'exact glyph.',
           },
+          ocrTolerant: {
+            type: 'boolean',
+            description:
+              'Default false. For a plain phrase that you did not find: also match when only the spacing ' +
+              'differs, as OCR and transcripts make it. It allows a space beside punctuation, a speaker ' +
+              'label after a line number, a word split at a line end, and hidden characters. Each row then ' +
+              'has `matchKind`. "tolerant" does NOT prove the exact words. It always reads every chunk in ' +
+              'scope. Not for a regex, and not with `mode: "keyword"` or `linePermissive: false`.',
+          },
           fields: {
             type: 'array',
             items: { type: 'string', enum: ROW_FIELDS },
             minItems: 1,
             description:
               'Row fields to return, for example ["document","page","match","citationShort"]. Default: ' +
-              'all. `matchIn` always comes too, and `warnings` and `nextCursor` are never cut. Leave ' +
+              'all. `matchIn` and `matchKind` always come too, and `warnings` and `nextCursor` are never cut. Leave ' +
               'out `text` to get many rows in one call; you then rely on `match` alone.',
           },
           snippetChars: {
@@ -920,6 +966,15 @@ export class ScanForPatternTool extends BaseMCPTool<
       }
       if (fields && !fields.includes('text')) {
         throw invalidParams('snippetChars cuts text, but fields leaves text out: add "text" to fields');
+      }
+    }
+    if (params.ocrTolerant) {
+      if (params.mode === 'keyword') throw invalidParams('ocrTolerant does not go with mode "keyword"');
+      if (params.linePermissive === false) {
+        throw invalidParams('ocrTolerant forgives spacing, so it does not go with linePermissive: false');
+      }
+      if (params.pattern && REGEX_META.test(params.pattern)) {
+        throw invalidParams('ocrTolerant is for plain text, not regex: send the phrase in patterns');
       }
     }
     if (params.patterns) {
@@ -1199,10 +1254,13 @@ export class ScanForPatternTool extends BaseMCPTool<
       ...preparePattern(phrase.trim().replace(/\s+/g, ' '), {
         literal: true, linePermissive: params.linePermissive !== false, fold,
       }),
+      tolerant: params.ocrTolerant ? tolerantPattern(phrase, fold) : null,
       phrase,
       count: 0,
+      tolerantCount: 0,
       contextOnly: 0,
       chunkIds: [] as string[],
+      tolerantIds: [] as string[],
     }));
     const rows = new Map<string, SearchResultRow>();
     let scanned = 0;
@@ -1232,19 +1290,25 @@ export class ScanForPatternTool extends BaseMCPTool<
           const pageText = fold ? foldText(page) : page;
           const wholeText = page === row.text ? null : fold ? foldText(row.text) : row.text;
           for (const p of phrases) {
-            if (p.regex!.test(pageText)) {
+            const exact = p.regex!.test(pageText);
+            if (exact || p.tolerant?.test(pageText)) {
               p.count++;
-              if (p.chunkIds.length < perPhrase) {
-                p.chunkIds.push(row.chunkId);
+              if (!exact) p.tolerantCount++;
+              const ids = exact ? p.chunkIds : p.tolerantIds;
+              if (ids.length < perPhrase) {
+                ids.push(row.chunkId);
                 rows.set(row.chunkId, row);
               }
-            } else if (wholeText !== null && p.regex!.test(wholeText)) {
+            } else if (wholeText !== null && (p.regex!.test(wholeText) || p.tolerant?.test(wholeText))) {
               p.contextOnly++;
             }
           }
         }
       }
     }
+    // The exact rows come first, and rows that only the OCR rules found fill the rest.
+    for (const p of phrases) p.chunkIds.push(...p.tolerantIds.slice(0, perPhrase - p.chunkIds.length));
+    const listed = new Set(phrases.flatMap((p) => p.chunkIds));
     if (dropped > 0) warnings.push(outOfScopeWarning(dropped));
     if (truncated) {
       warnings.push(
@@ -1260,21 +1324,28 @@ export class ScanForPatternTool extends BaseMCPTool<
       warnings.push(proven ? `Phrases with the status \`absent-over-index\`: ${absence.says}` : absence.says);
     }
 
+    if (params.ocrTolerant && scanned > 0 && phrases.some((p) => p.count === 0)) warnings.push(OCR_RULES);
+
     const crossed = new Set<string>();
-    const results = await this.enrichRows([...rows.values()], context, scopeIds, (text, isTranscript) => {
+    const results = await this.enrichRows([...rows.values()].filter((r) => listed.has(r.chunkId)), context, scopeIds, (text, isTranscript) => {
       const matches: PhraseMatch[] = [];
       let first: RowMatch = { match: '' };
       for (const p of phrases) {
-        const located = locateMatch(text, [p.regex!], fold, isTranscript, params.snippetChars);
+        const located = locateMatch(text, [p.regex!], {
+          fold, isTranscript, snippetChars: params.snippetChars, tolerant: p.tolerant,
+        });
         const { text: _text, textCut: _textCut, matchIn, ...hit } = located;
         if (!matchIn) continue;
         if (matchIn === 'page' && !first.matchIn) first = located;
         matches.push({ phrase: p.phrase, ...hit, matchIn });
-        if (p.lineTolerant && !p.strictRegex!.test(fold ? foldText(hit.match) : hit.match)) crossed.add(p.phrase);
+        if (hit.matchKind !== 'tolerant' && p.lineTolerant &&
+            !p.strictRegex!.test(fold ? foldText(hit.match) : hit.match)) crossed.add(p.phrase);
       }
       return { ...first, matches };
     });
     if (crossed.size > 0) warnings.push(CROSSED_LINE_WARNING);
+    const tolerantRows = results.filter((r) => r.matches.some((m) => m.matchKind === 'tolerant')).length;
+    if (tolerantRows > 0) warnings.push(tolerantWarning(tolerantRows));
     if (phrases.some((p) => p.contextOnly > 0)) {
       warnings.push(
         '`contextOnly` counts chunks where a phrase is only in the line that the indexer adds (case, ' +
@@ -1290,6 +1361,7 @@ export class ScanForPatternTool extends BaseMCPTool<
         phrase: p.phrase,
         status: p.count > 0 ? 'found' : proven ? 'absent-over-index' : 'not-reached',
         count: p.count,
+        ...(params.ocrTolerant ? { tolerantCount: p.tolerantCount } : {}),
         ...(truncated && p.count > 0 ? { countIsMinimum: true as const } : {}),
         ...(p.count > 0 && (truncated || p.count > p.chunkIds.length) ? { more: true as const } : {}),
         ...(p.contextOnly > 0 ? { contextOnly: p.contextOnly } : {}),
@@ -1410,6 +1482,7 @@ export class ScanForPatternTool extends BaseMCPTool<
       mode,
       linePermissive,
       fold: foldEnabled,
+      ...(params.ocrTolerant ? { ocrTolerant: true } : {}),
     });
     let cursor: ScanCursor | null = null;
     if (params.cursor) {
@@ -1437,8 +1510,7 @@ export class ScanForPatternTool extends BaseMCPTool<
     // regex metacharacter that has no plain-text meaning. We strip word
     // chars / spaces / hyphens / commas / common punctuation first so a
     // phrase like "Cross-Examination" doesn't trip the hyphen check.
-    const regexMeta = /[.*+?^${}()|[\]\\<>]|\\[bBdDwWsSn]/;
-    const looksLikeRegex = regexMeta.test(pattern);
+    const looksLikeRegex = REGEX_META.test(pattern);
 
     let regex: RegExp | null = null;
     try {
@@ -1463,8 +1535,12 @@ export class ScanForPatternTool extends BaseMCPTool<
     });
     const matchRegex = prepared.regex;
     const foldFor = (text: string): string => (foldEnabled ? foldText(text) : text);
-    const matchesPattern = (text: string): boolean =>
+    /** Plain text only, see `validateParams`. Keywords do not cover its matches. */
+    const tolerant = params.ocrTolerant ? tolerantPattern(pattern, foldEnabled) : null;
+    const matchesExactly = (text: string): boolean =>
       matchRegex !== null && matchRegex.test(foldFor(text));
+    const matchesPattern = (text: string): boolean =>
+      matchesExactly(text) || (tolerant !== null && tolerant.test(foldFor(text)));
 
     if (looksLikeRegex && readsAsPlainText(pattern)) {
       warnings.push(
@@ -1597,7 +1673,7 @@ export class ScanForPatternTool extends BaseMCPTool<
       );
     }
 
-    const wantFullScanUpFront = cursor?.s === 'full-scan' || noWholeTokenKeyword || indexBehind;
+    const wantFullScanUpFront = cursor?.s === 'full-scan' || noWholeTokenKeyword || indexBehind || tolerant !== null;
 
     if (wantFullScanUpFront && !scanSupported) {
       warnings.push(
@@ -1841,7 +1917,8 @@ export class ScanForPatternTool extends BaseMCPTool<
       const crossed = limitedResults.some((r) => {
         // The page text is what a caller quotes, so check the break there when it matches.
         const { page } = splitContextLine(r.text);
-        return !strict.test(foldFor(matchesPattern(page) ? page : r.text));
+        if (tolerant && !matchesExactly(r.text)) return false; // it has its own warning
+        return !strict.test(foldFor(matchesExactly(page) ? page : r.text));
       });
       if (crossed) {
         warnings.push(CROSSED_LINE_WARNING);
@@ -1849,17 +1926,21 @@ export class ScanForPatternTool extends BaseMCPTool<
     }
 
     const enrichedResults = await this.enrichRows(limitedResults, context, scopeIds, (text, isTranscript) => {
-      const hit = locateMatch(
-        text, matchRegex ? [matchRegex] : [], foldEnabled, isTranscript, params.snippetChars);
+      const options = { fold: foldEnabled, isTranscript, snippetChars: params.snippetChars };
+      const hit = locateMatch(text, matchRegex ? [matchRegex] : [], { ...options, tolerant });
       if (hit.match || keywords.length === 0) return hit;
       // Snippet for a row the regex did not match (`mode: 'keyword'`): the first
       // keyword, in the same folded text, so it agrees with recall about spelling.
       const byKeyword = locateMatch(text, keywords.map((kw) => {
         const folded = foldEnabled ? foldText(kw) : kw;
         return new RegExp(`\\b${escapeLiteral(folded)}\\b`, 'i');
-      }), foldEnabled, isTranscript, params.snippetChars);
+      }), options);
       return byKeyword.match ? byKeyword : hit;
     });
+
+    const tolerantRows = enrichedResults.filter((r) => r.matchKind === 'tolerant').length;
+    if (tolerantRows > 0) warnings.push(tolerantWarning(tolerantRows));
+    if (tolerant && enrichedResults.length === 0 && !cursor) warnings.push(OCR_RULES);
 
     const contextOnly = enrichedResults.filter((r) => r.matchIn === 'context').length;
     if (contextOnly > 0) {
