@@ -23,6 +23,7 @@ import { MarkerPicker } from './marker-picker';
 import { MotionTypePicker } from './motion-type-picker';
 import { TagInfoPopover } from './tag-info-popover';
 import { TagRowActions } from './tag-row-actions';
+import { changedKeys } from './tag-changes';
 
 const TAG_PANEL_MIN_WIDTH = 240;
 const TAG_PANEL_MAX_WIDTH = 600;
@@ -287,16 +288,15 @@ export function TagPanel({ entityKind, entityId, entityLabel, onRename, embedded
 
   const handleSave = useCallback(async () => {
     if (!entityKind || !entityId) return;
+    // Send only what the user changed. The rest of the draft holds values the
+    // server worked out for this read, and must not be stored.
+    const patch = changedKeys(record, draft);
+    if (Object.keys(patch).length === 0) {
+      setEditMode(false);
+      return;
+    }
     setSaving(true);
     try {
-      // Strip server-resolved `<refName>Label` siblings — they're read-only
-      // display hints inlined by /api/haystack/read; persisting them would
-      // pollute the tags JSON with stale labels.
-      const patch: HaystackRecord = {};
-      for (const [k, v] of Object.entries(draft)) {
-        if (k.endsWith('Label')) continue;
-        patch[k] = v;
-      }
       const grid = await hsCommit({ id: entityId, kind: entityKind, patch });
       const gridErr = gridHasError(grid);
       if (gridErr) {
@@ -319,7 +319,7 @@ export function TagPanel({ entityKind, entityId, entityLabel, onRename, embedded
     } finally {
       setSaving(false);
     }
-  }, [entityKind, entityId, draft, showToast]);
+  }, [entityKind, entityId, record, draft, showToast]);
 
   const handleCancel = useCallback(() => {
     setDraft(record || {});
