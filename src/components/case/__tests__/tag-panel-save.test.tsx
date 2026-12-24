@@ -41,6 +41,14 @@ beforeEach(() => {
   commit.mockReset().mockImplementation(async ({ patch }) => ({ rows: [{ ...RECORD, ...patch }] }));
 });
 
+it('shows "Filed by" in place of the stored name, with the name of the person', async () => {
+  read.mockResolvedValue({ rows: [{ id: 'm1', authoredBy: '@p1', authoredByLabel: 'Jane Sample' }] });
+  render(<TagPanel embedded entityKind="motion" entityId="m1" />);
+  expect(await screen.findByText('Filed by')).toBeTruthy();
+  expect(screen.getByText('Jane Sample')).toBeTruthy();
+  expect(screen.queryByText('authoredBy')).toBeNull();
+});
+
 describe('TagPanel save', () => {
   it('sends only the tag the user changed, and no side marker', async () => {
     await openEditor();

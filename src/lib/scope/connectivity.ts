@@ -130,6 +130,7 @@ export function refsFromMotion(row: MotionRowLike): ScopeRefs {
     replyingTo: tagRef(tags, 'replyingTo'),
     amends: tagRef(tags, 'amends') ?? row.amendsId ?? undefined,
     supersedes: tagRef(tags, 'supersedes') ?? row.supersedesId ?? undefined,
+    authoredBy: tagRef(tags, 'authoredBy'),
     judgeRef: tagRef(tags, 'judgeRef') ?? row.judgeId ?? undefined,
     movantRef: tagRef(tags, 'movantRef') ?? row.movantId ?? undefined,
     respondentRef: tagRef(tags, 'respondentRef') ?? row.respondentId ?? undefined,
@@ -198,7 +199,7 @@ export function missingForMotion(row: MotionRowLike): string[] {
   const refs = refsFromMotion(row)
   const missing: string[] = []
   if (!refs.motionRef) missing.push('parent motion')
-  if (!refs.judgeRef && !refs.movantRef && !refs.respondentRef) missing.push('persons')
+  if (!PERSON_REF_KEYS.some((k) => refs[k])) missing.push('persons')
   return missing
 }
 

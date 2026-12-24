@@ -79,6 +79,8 @@ export interface TagInfo {
 export interface TagSpec {
   name: string;
   tier: TagTier;
+  /** Name shown in the panel, when the stored name does not say it well. */
+  label?: string;
   /** XETO doc string — shown in the (?) tooltip. */
   doc: string;
   /** Value type hint for the editor (text/number/date/bool/ref). */
@@ -353,7 +355,7 @@ function attachmentTagRows(kindMarker: string, kindDoc: string): TagSpec[] {
     { name: 'caseRef', tier: 'ref', doc: 'Reference to the parent case.', refTarget: 'case' },
     { name: 'motionRef', tier: 'ref', doc: 'Reference to the parent motion.', refTarget: 'motion' },
     FILING_FILE_REF_SPEC,
-    { name: 'authoredBy', tier: 'ref', doc: 'Person who authored this filing.', refTarget: 'person' },
+    { name: 'authoredBy', tier: 'ref', label: 'Filed by', doc: 'Person who filed this document.', refTarget: 'person' },
     // Party refs — present on every filing-type because Petition/Brief/Reply
     // /Response/Notice/etc. all carry party context too, not just Motion.
     // Storage: MotionAttachment.tags.movantRef / .respondentRef (JSON). The
@@ -767,6 +769,21 @@ export const TAG_SPEC_BY_KIND: Record<EntityKind, TagSpec[]> = {
       },
     },
     {
+      name: 'authoredBy',
+      tier: 'ref',
+      label: 'Filed by',
+      doc: 'Person who filed this motion.',
+      refTarget: 'person',
+      info: {
+        whatItIs: 'The person who filed this motion: a party, or the lawyer who signed it.',
+        howItWorks: 'You set this by hand. The server works out the side of the filing from this person. The moving party goes in movantRef.',
+        mapsTo: "tags JSON: '$.authoredBy' (Haystack ref)",
+        xetoSpec: 'cc.courtlens.legal::Motion.authoredBy',
+        example: '@person-jane-doe',
+        relatedTags: ['movantRef', 'filedOn', 'selfFiled'],
+      },
+    },
+    {
       name: 'judgeRef',
       tier: 'ref',
       doc: 'The judge assigned to THIS motion.',
@@ -1077,7 +1094,7 @@ export const TAG_SPEC_BY_KIND: Record<EntityKind, TagSpec[]> = {
       refTarget: 'person',
       info: {
         whatItIs: 'The person who authored or initiated this event (signing lawyer, filing party, etc.).',
-        howItWorks: 'The persona engine resolves this from the signature block / e-file metadata during ingestion. You can override. For courtFiled events the clerk goes in courtClerkRef, not authoredBy.',
+        howItWorks: 'You set this by hand. Ingestion does not fill it. For courtFiled events the clerk goes in courtClerkRef, not authoredBy.',
         mapsTo: "tags JSON: '$.authoredBy' (Haystack ref)",
         xetoSpec: 'cc.courtlens.legal::MotionEvent.authoredBy',
         example: '@person-lawyer-stuart',
@@ -1186,7 +1203,7 @@ export const TAG_SPEC_BY_KIND: Record<EntityKind, TagSpec[]> = {
     FILING_FILE_REF_SPEC,
     { name: 'amends', tier: 'ref', doc: 'Attachment this one amends.', refTarget: 'motionAttachment' },
     { name: 'supersedes', tier: 'ref', doc: 'Attachment this one supersedes.', refTarget: 'motionAttachment' },
-    { name: 'authoredBy', tier: 'ref', doc: 'Person who authored this attachment.', refTarget: 'person' },
+    { name: 'authoredBy', tier: 'ref', label: 'Filed by', doc: 'Person who filed this attachment.', refTarget: 'person' },
     // Values
     { name: 'revisionSeq', tier: 'value', doc: 'Revision sequence number.', valueType: 'number' },
     { name: 'attachmentKind', tier: 'value', doc: 'The attachment-kind value (e.g. "proposedOrder").', valueType: 'text' },
@@ -1261,6 +1278,7 @@ export const TAG_SPEC_BY_KIND: Record<EntityKind, TagSpec[]> = {
     {
       name: 'authoredBy',
       tier: 'ref',
+      label: 'Filed by',
       doc: 'Person who authored / submitted this volume.',
       refTarget: 'person',
     },
@@ -1321,6 +1339,7 @@ export const TAG_SPEC_BY_KIND: Record<EntityKind, TagSpec[]> = {
     {
       name: 'authoredBy',
       tier: 'ref',
+      label: 'Filed by',
       doc: 'Person who authored / submitted this volume (typically the reporter).',
       refTarget: 'person',
     },

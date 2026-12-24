@@ -554,7 +554,7 @@ export function TagPanel({ entityKind, entityId, entityLabel, onRename, embedded
                       return (
                         <div key={spec.name} className="flex items-start gap-2 text-[11px]">
                           <div className="flex items-center gap-1 w-28 flex-shrink-0 text-gray-500">
-                            <span className="truncate" title={spec.name}>{spec.name}</span>
+                            <span className="truncate" title={spec.name}>{spec.label ?? spec.name}</span>
                           </div>
                           <div className="flex-1 min-w-0">
                             <MotionTypePicker
@@ -663,10 +663,13 @@ function selfExcludeIds(
 }
 
 /** Infer a sub-marker constraint for person refs from the tag name. */
-function inferPersonMarker(name: string): PersonMarker | undefined {
-  if (name === 'judgeRef' || name === 'judgeRefs') return 'judge';
-  if (name === 'courtClerkRef' || name === 'courtClerkRefs') return 'courtClerk';
-  if (name === 'courtReporterRef' || name === 'courtReporterRefs') return 'courtReporter';
+export function inferPersonMarker(name: string): PersonMarker | undefined {
+  if (name === 'judgeRef' || name === 'judgeRefs' || name === 'signedBy') return 'judge';
+  if (name === 'courtClerkRef' || name === 'courtClerkRefs' || name === 'clerkRef') return 'courtClerk';
+  if (
+    name === 'courtReporterRef' || name === 'courtReporterRefs' ||
+    name === 'reporterRef' || name === 'reporter'
+  ) return 'courtReporter';
   // `plaintiffLawyers` / `defendantLawyers` are attorneys, not the parties
   // themselves — constrain the picker to Person rows carrying the `lawyer`
   // intrinsic marker so the dropdown doesn't surface clients/witnesses.
@@ -943,7 +946,7 @@ function RefRow({
     return (
       <div className="group flex items-start gap-2 text-[11px]">
         <div className="flex items-center gap-1 w-28 flex-shrink-0 text-gray-500">
-          <span className="truncate" title={spec.name}>{spec.name}</span>
+          <span className="truncate" title={spec.name}>{spec.label ?? spec.name}</span>
           <HelpDot spec={spec} onOpen={onInfoOpen} />
         </div>
         <div className="flex-1 min-w-0">
@@ -1044,7 +1047,7 @@ function RefRow({
   return (
     <div className="group flex items-start gap-2 text-[11px]">
       <div className="flex items-center gap-1 w-28 flex-shrink-0 text-gray-500">
-        <span className="truncate" title={spec.name}>{spec.name}</span>
+        <span className="truncate" title={spec.name}>{spec.label ?? spec.name}</span>
         <HelpDot spec={spec} onOpen={onInfoOpen} />
       </div>
       <div className="flex-1 min-w-0">
@@ -1168,7 +1171,7 @@ function ValueRow({
   return (
     <div className="group flex items-start gap-2 text-[11px]">
       <div className="flex items-center gap-1 w-28 flex-shrink-0 text-gray-500">
-        <span className="truncate" title={spec.name}>{spec.name}</span>
+        <span className="truncate" title={spec.name}>{spec.label ?? spec.name}</span>
         <HelpDot spec={spec} onOpen={onInfoOpen} />
       </div>
       <div className="flex-1 min-w-0">

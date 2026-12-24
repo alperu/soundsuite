@@ -54,6 +54,28 @@ it('a one-tag save stores no side marker, so a later change of filer moves the s
   expect(after.selfFiled).toBeUndefined()
 })
 
+it('uses the filer in the tag, not the one in the column', async () => {
+  row.authoredById = 'p-self'
+  const after = await save({ authoredBy: '@p-judge' })
+  expect(after.origin).toBe('courtIssued')
+})
+
+it('a motion gets a filer name and a side', async () => {
+  db.motion = {
+    findUnique: jest.fn(async () => ({ id: 'm1', caseId: 'c1', tags: {} })),
+    create: jest.fn(),
+    update: jest.fn(async ({ data }: any) => ({ id: 'm1', caseId: 'c1', ...data })),
+  }
+  const result = await commitEntity({ id: 'm1', kind: 'motion', patch: { authoredBy: '@p-self' } })
+  if (!result.ok) throw new Error(result.errGridJson)
+  expect(result.row.authoredByLabel).toContain('Sam Sample')
+  expect(result.row.origin).toBe('selfFiled')
+})
+
+it('shows the name of the judge who signed an order', async () => {
+  expect((await save({ signedBy: '@p-judge' })).signedByLabel).toContain('Judge Sample')
+})
+
 it('stores a side marker that the user set by hand', async () => {
   expect((await save({ opposingFiled: true })).origin).toBe('opposingFiled')
   expect(row.tags.opposingFiled).toBe(true)

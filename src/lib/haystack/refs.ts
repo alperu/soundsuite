@@ -480,8 +480,9 @@ export async function deriveOrigin(
   }
 
   // 2 & 3. Need authoredBy to derive anything else.
-  const authoredByRaw = (row as any).authoredById ?? (tags as any).authoredBy ?? null
-  const authoredById = refToId(authoredByRaw)
+  // The tag first, then the column: the panel and the scope graph read them in
+  // this order, and all three must name the same person.
+  const authoredById = refToId((tags as any).authoredBy) ?? refToId((row as any).authoredById)
   if (!authoredById) {
     // Special case: a MotionEvent with kind='signed' is by convention a
     // court action even when authoredBy isn't yet attributed.
