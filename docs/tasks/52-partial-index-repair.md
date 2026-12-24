@@ -1,6 +1,7 @@
 # Partial-index repair: the list, tested one by one
 
-**Status:** 13 defects fixed · 24 of 25 original documents cleared · 2 open
+**Status:** 13 defects fixed · 24 of 25 original documents cleared · 2 open · amendment of 2026-12-24 done, not
+deployed, with 1 new fault open
 **Dates:** 2026-09-15 (survey and repair) · 2026-09-16 (OCR truth-telling)
 
 Documents are identified by the first 8 characters of their UUID and a page
@@ -246,8 +247,8 @@ asserts only on shape.
 
 ## Amendment 2026-12-24 — a repair can remove good rows
 
-**Diagnosed, not verified.** Read in code; no repair was run. All lines are in
-`src/app/api/documents/[id]/reindex-pages/route.ts`.
+**Done (2026-12-24, not deployed).** A synthetic repair showed all four faults. The line numbers are from before the
+change, in `src/app/api/documents/[id]/reindex-pages/route.ts`.
 
 | Fault | Where |
 |---|---|
@@ -260,3 +261,19 @@ asserts only on shape.
 
 **Acceptance:** repair one page in the middle of a synthetic exhibit range, in a draft document. The page keeps its
 exhibit text, no other page gains rows, and the new rows are marked as draft.
+
+**What changed:**
+
+- `src/lib/ingestion/repair-exhibits.ts` takes the exhibit ranges, the motion sections and the image list from the whole
+  document. It returns exhibits for the requested pages only.
+- New rows get the `recordStatus`, the case name and the summary.
+- An old exhibit row stays when the repair reads no new text for its image.
+- The acceptance row passes: `reindex-pages/__tests__/repair-exhibit-rows.test.ts` runs the real route, chunker and
+  vector store on synthetic pages.
+- A repair of a page with an image now reads the text of the whole document, for each batch. No one has timed this on
+  a large record.
+
+**Open fault: a repair takes the line numbers from a reporter's record page.** The repair reads text without line breaks
+(`extractTextForPages`). A full ingest reads a reporter's record by line (`extractTextForRR`). On a synthetic page the
+citation tools then find no line range where they found lines 1 to 25 before. The page stays correct. This was so before
+this change. Until it is fixed, do not repair reporter's record pages; process the document again.
