@@ -4,6 +4,7 @@ import { createHash } from 'crypto';
 import { PDFParser, ExtractedImage } from './pdf-parser';
 import { PageText } from './pdf-parser';
 import { IOCREngine, OCRResult } from './ocr-engine';
+import { outcomeOf, type OcrOutcome } from './ocr-outcome';
 import { preprocessImage, buildImageFilename, ImagePreprocessSettings } from './image-preprocessor';
 import { MotionSection, findMotionForPage } from './toc-parser';
 import { PdfImageInfo } from './poppler-images';
@@ -16,6 +17,14 @@ const MIN_EXHIBIT_HEIGHT = 150;  // px
 const MIN_EXHIBIT_AREA = 40_000; // ~200x200
 /** Minimum buffer byte size — filters tiny/empty images */
 const MIN_EXHIBIT_BYTES = 5_000; // 5 KB
+/**
+ * An image that repeats is indexed on every page that shows it (task 94), unless
+ * it looks like a letterhead or a logo: smaller than this area, or on more pages
+ * than this. Then only the first copy counts. The two limits are a judgement;
+ * no store of real PDFs was at hand to measure them.
+ */
+const REPEAT_MIN_AREA = 250_000; // px, ~500x500
+const REPEAT_MAX_PAGES = 10;
 /** Text density above which we skip OCR (page already has good text) */
 const TEXT_RICH_THRESHOLD = 200;
 
@@ -122,7 +131,12 @@ export interface ExhibitMetadata {
   confidence?: number;
   /** Exhibit label from boundary detection (e.g. "Exhibit A"), if available */
   exhibitLabel?: string;
+  /** What OCR did with this image. No text. */
+  ocrOutcome?: OcrOutcome;
 }
+
+/** An image chosen for extraction. Copies of one image share `hash`. */
+type SelectedImage = ExtractedImage & { hash: string };
 
 /**
  * Result from exhibit extraction process
@@ -137,6 +151,11 @@ export interface ExhibitExtractionResult {
    * instead of silently reporting success.
    */
   ocrFailedCount: number;
+  /**
+   * Exhibits whose OCR output the quality gate dropped. They have no text in
+   * search either, but OCR did read something on them.
+   */
+  ocrRejectedCount: number;
 }
 
 /**
@@ -161,6 +180,11 @@ export interface ExhibitExtractionOptions {
    * OCR is network/GPU-bound — optimal values differ per deployment.
    */
   preprocessConcurrency?: number;
+  /**
+   * Return exhibits for these pages only. The choice of images still looks at
+   * the whole document, so a page repair gets what a full ingest would give.
+   */
+  onlyPages?: Set<number>;
 }
 
 /**
@@ -208,6 +232,61 @@ export class ExhibitExtractor {
     if (image.width * image.height < MIN_EXHIBIT_AREA) return false;
     if (image.buffer.length < MIN_EXHIBIT_BYTES) return false;
     return true;
+  }
+
+  /**
+   * Drops small images, and the repeats that look like a letterhead or a logo.
+   * A page that shows the same image twice gets it once.
+   */
+  private selectImages(images: ExtractedImage[], onlyPages?: Set<number>) {
+    const byHash = new Map<string, SelectedImage[]>();
+    let filteredBySize = 0;
+    let filteredByRepeat = 0;
+    for (const image of images) {
+      if (!this.isLikelyExhibit(image)) {
+        filteredBySize++;
+        continue;
+      }
+      const hash = createHash('sha256').update(image.buffer).digest('hex');
+      const copies = byHash.get(hash) ?? [];
+      if (copies.some((c) => c.pageNumber === image.pageNumber)) {
+        filteredByRepeat++;
+        continue;
+      }
+      copies.push({ ...image, hash });
+      byHash.set(hash, copies);
+    }
+
+    const selected: SelectedImage[] = [];
+    for (const copies of byHash.values()) {
+      const { width, height } = copies[0];
+      const keepAll = width * height >= REPEAT_MIN_AREA && copies.length <= REPEAT_MAX_PAGES;
+      if (!keepAll) filteredByRepeat += copies.length - 1;
+      selected.push(...(keepAll ? copies : copies.slice(0, 1)));
+    }
+    selected.sort((a, b) => a.pageNumber - b.pageNumber || a.imageIndex - b.imageIndex);
+    return {
+      selected: onlyPages ? selected.filter((i) => onlyPages.has(i.pageNumber)) : selected,
+      filteredBySize,
+      filteredByRepeat,
+    };
+  }
+
+  /**
+   * One OCR call for each distinct image, whatever its result. The OCR cache
+   * does not cover this: it holds no call that is still running, and no
+   * rejected result.
+   */
+  private ocrOncePerImage(): (image: SelectedImage, buffer: Buffer) => Promise<OCRResult> {
+    const calls = new Map<string, Promise<OCRResult>>();
+    return (image, buffer) => {
+      let call = calls.get(image.hash);
+      if (!call) {
+        call = this.ocrEngine.recognizeImage(buffer);
+        calls.set(image.hash, call);
+      }
+      return call;
+    };
   }
 
   /**
@@ -280,6 +359,7 @@ export class ExhibitExtractor {
       preprocessSettings,
       ocrConcurrency,
       preprocessConcurrency,
+      onlyPages,
     } = options || {};
 
     // Use motionSections from options if provided, otherwise from instance property
@@ -304,7 +384,7 @@ export class ExhibitExtractor {
     } else {
       // No information at all — fall back to extracting all images
       this.logger.info('No exhibit boundaries, motion sections, or poppler data — extracting all images', { documentId });
-      return this.extractExhibitsLegacy(filePath, caseId, documentId, boundaries, onProgress, preprocessSettings, ocrConcurrency);
+      return this.extractExhibitsLegacy(filePath, caseId, documentId, boundaries, onProgress, preprocessSettings, ocrConcurrency, onlyPages);
     }
 
     this.logger.info(`Target pages computed for exhibit extraction`, {
@@ -318,7 +398,7 @@ export class ExhibitExtractor {
 
     if (targetPages.size === 0) {
       this.logger.info('No target pages for exhibit extraction', { documentId });
-      return { exhibits: [], totalCount: 0, ocrFailedCount: 0 };
+      return { exhibits: [], totalCount: 0, ocrFailedCount: 0, ocrRejectedCount: 0 };
     }
 
     // Extract images from target pages using pdfdown (already loaded and cached).
@@ -329,39 +409,22 @@ export class ExhibitExtractor {
 
     if (candidateImages.length === 0) {
       this.logger.info('No images extracted from target pages', { documentId });
-      return { exhibits: [], totalCount: 0, ocrFailedCount: 0 };
+      return { exhibits: [], totalCount: 0, ocrFailedCount: 0, ocrRejectedCount: 0 };
     }
 
-    // Filter: size → dedup
-    const seenHashes = new Set<string>();
-    const filteredImages: ExtractedImage[] = [];
-    let filteredBySize = 0;
-    let filteredByDuplicate = 0;
-
-    for (const image of candidateImages) {
-      if (!this.isLikelyExhibit(image)) {
-        filteredBySize++;
-        continue;
-      }
-      const hash = createHash('sha256').update(image.buffer).digest('hex');
-      if (seenHashes.has(hash)) {
-        filteredByDuplicate++;
-        continue;
-      }
-      seenHashes.add(hash);
-      filteredImages.push(image);
-    }
+    // Filter: size → repeats
+    const { selected: filteredImages, filteredBySize, filteredByRepeat } = this.selectImages(candidateImages, onlyPages);
 
     this.logger.info(`Filtered to ${filteredImages.length} exhibit candidates`, {
       documentId,
       totalExtracted: candidateImages.length,
       filteredBySize,
-      filteredByDuplicate,
+      filteredByRepeat,
       remaining: filteredImages.length,
     });
 
     if (filteredImages.length === 0) {
-      return { exhibits: [], totalCount: 0, ocrFailedCount: 0 };
+      return { exhibits: [], totalCount: 0, ocrFailedCount: 0, ocrRejectedCount: 0 };
     }
 
     // Create output directory
@@ -385,6 +448,8 @@ export class ExhibitExtractor {
     const ocrQueue = new PQueue({ concurrency: safeOcrConcurrency });
     let processedCount = 0;
     let ocrFailedCount = 0;
+    const recognize = this.ocrOncePerImage();
+    const pagesWithTextWritten = new Set<number>();
 
     for (const image of filteredImages) {
       preprocessQueue.add(async () => {
@@ -429,12 +494,16 @@ export class ExhibitExtractor {
               pageNumber: image.pageNumber,
               textDensity: pageText.textDensity,
             });
+            // Several images on one page: write the page text once.
+            const first = !pagesWithTextWritten.has(image.pageNumber);
+            pagesWithTextWritten.add(image.pageNumber);
             exhibits.push({
               pageNumber: image.pageNumber,
               imagePath: relativeImagePath,
-              extractedText: pageText.text,
+              extractedText: first ? pageText.text : '',
               confidence: 1.0,
               exhibitLabel,
+              ocrOutcome: { outcome: 'skipped', reasons: ['page-has-text'], textLength: 0 },
             });
             processedCount++;
             onProgress?.(processedCount, filteredImages.length);
@@ -449,13 +518,14 @@ export class ExhibitExtractor {
           // Queue OCR (IO-bound — runs while next image is preprocessing)
           ocrQueue.add(async () => {
             try {
-              const ocrResult = await this.ocrEngine.recognizeImage(preprocessedBuffer);
+              const ocrResult = await recognize(image, preprocessedBuffer);
               exhibits.push({
                 pageNumber: image.pageNumber,
                 imagePath: relativeImagePath,
                 extractedText: ocrResult.text,
                 confidence: ocrResult.confidence,
                 exhibitLabel,
+                ocrOutcome: outcomeOf(ocrResult),
               });
             } catch (ocrError) {
               this.logger.error(`OCR failed for exhibit on page ${image.pageNumber}`, ocrError, {
@@ -471,6 +541,7 @@ export class ExhibitExtractor {
                 extractedText: '',
                 confidence: 0,
                 exhibitLabel,
+                ocrOutcome: { outcome: 'failed', textLength: 0 },
               });
             }
 
@@ -513,6 +584,7 @@ export class ExhibitExtractor {
       exhibits,
       totalCount: exhibits.length,
       ocrFailedCount,
+      ocrRejectedCount: this.countRejected(exhibits, documentId),
     };
   }
 
@@ -528,37 +600,27 @@ export class ExhibitExtractor {
     onProgress?: (processed: number, total: number) => void,
     preprocessSettings?: ImagePreprocessSettings,
     concurrency?: number,
+    onlyPages?: Set<number>,
   ): Promise<ExhibitExtractionResult> {
     const images = await this.pdfParser.extractImages(filePath);
 
     if (images.length === 0) {
       this.logger.info('No embedded images found (legacy path)', { documentId });
-      return { exhibits: [], totalCount: 0, ocrFailedCount: 0 };
+      return { exhibits: [], totalCount: 0, ocrFailedCount: 0, ocrRejectedCount: 0 };
     }
 
-    // Filter: size → dedup → boundary
-    const seenHashes = new Set<string>();
-    const candidateImages: ExtractedImage[] = [];
-    let filteredBySize = 0;
-    let filteredByDuplicate = 0;
-    let filteredByBoundary = 0;
+    // Filter: boundary → size → repeats. The boundary goes first, so a copy
+    // outside every exhibit does not hide the copy inside one.
     const useBoundaries = boundaries && boundaries.length > 0;
-
-    for (const image of images) {
-      if (!this.isLikelyExhibit(image)) { filteredBySize++; continue; }
-      const hash = createHash('sha256').update(image.buffer).digest('hex');
-      if (seenHashes.has(hash)) { filteredByDuplicate++; continue; }
-      seenHashes.add(hash);
-      if (useBoundaries && !isPageInExhibitRange(image.pageNumber, boundaries!)) { filteredByBoundary++; continue; }
-      candidateImages.push(image);
-    }
+    const inRange = useBoundaries ? images.filter((i) => isPageInExhibitRange(i.pageNumber, boundaries!)) : images;
+    const { selected: candidateImages, filteredBySize, filteredByRepeat } = this.selectImages(inRange, onlyPages);
 
     this.logger.info(`Legacy filter: ${candidateImages.length} candidates from ${images.length} images`, {
-      documentId, filteredBySize, filteredByDuplicate, filteredByBoundary,
+      documentId, filteredBySize, filteredByRepeat, filteredByBoundary: images.length - inRange.length,
     });
 
     if (candidateImages.length === 0) {
-      return { exhibits: [], totalCount: 0, ocrFailedCount: 0 };
+      return { exhibits: [], totalCount: 0, ocrFailedCount: 0, ocrRejectedCount: 0 };
     }
 
     const exhibitDir = path.join(this.publicDir, 'exhibits', caseId);
@@ -569,6 +631,7 @@ export class ExhibitExtractor {
     const queue = new PQueue({ concurrency: clampConcurrency(concurrency, 3) });
     let processedCount = 0;
     let ocrFailedCount = 0;
+    const recognize = this.ocrOncePerImage();
 
     for (const image of candidateImages) {
       queue.add(async () => {
@@ -597,13 +660,14 @@ export class ExhibitExtractor {
           // OCR failure must not drop the exhibit — keep the saved image and
           // count the failure so the pipeline can surface it.
           try {
-            const ocrResult = await this.ocrEngine.recognizeImage(preprocessedBuffer);
+            const ocrResult = await recognize(image, preprocessedBuffer);
             exhibits.push({
               pageNumber: image.pageNumber,
               imagePath: relativeImagePath,
               extractedText: ocrResult.text,
               confidence: ocrResult.confidence,
               exhibitLabel,
+              ocrOutcome: outcomeOf(ocrResult),
             });
           } catch (ocrError) {
             this.logger.error(`OCR failed for exhibit (legacy) page ${image.pageNumber}`, ocrError, { documentId });
@@ -614,6 +678,7 @@ export class ExhibitExtractor {
               extractedText: '',
               confidence: 0,
               exhibitLabel,
+              ocrOutcome: { outcome: 'failed', textLength: 0 },
             });
           }
 
@@ -635,7 +700,22 @@ export class ExhibitExtractor {
       });
     }
 
-    return { exhibits, totalCount: exhibits.length, ocrFailedCount };
+    return {
+      exhibits,
+      totalCount: exhibits.length,
+      ocrFailedCount,
+      ocrRejectedCount: this.countRejected(exhibits, documentId),
+    };
+  }
+
+  private countRejected(exhibits: ExhibitMetadata[], documentId: string): number {
+    const count = exhibits.filter((e) => e.ocrOutcome?.outcome === 'rejected').length;
+    if (count > 0) {
+      this.logger.warn(`${count}/${exhibits.length} exhibits have no text because the OCR quality gate rejected the output`, {
+        documentId, ocrRejectedCount: count, totalCount: exhibits.length,
+      });
+    }
+    return count;
   }
 
   /**

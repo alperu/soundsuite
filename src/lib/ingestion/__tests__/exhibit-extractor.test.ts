@@ -1,6 +1,6 @@
-import { ExhibitExtractor, detectExhibitBoundaries, isPageInExhibitRange, ExhibitBoundary } from '../exhibit-extractor';
+import { ExhibitExtractor, detectExhibitBoundaries, isPageInExhibitRange, ExhibitBoundary, ExhibitExtractionOptions } from '../exhibit-extractor';
 import { PDFParser } from '../pdf-parser';
-import { PageText } from '../pdf-parser';
+import { PageText, ExtractedImage } from '../pdf-parser';
 import { OCREngine, IOCREngine } from '../ocr-engine';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -126,6 +126,7 @@ describe('ExhibitExtractor', () => {
         imagePath: `/exhibits/${testCaseId}/${testDocumentId}_page1_img0.png`,
         extractedText: 'Exhibit text from page 1',
         confidence: 85,
+        ocrOutcome: { outcome: 'ok', textLength: 24 },
       });
 
       // Verify second exhibit metadata
@@ -134,6 +135,7 @@ describe('ExhibitExtractor', () => {
         imagePath: `/exhibits/${testCaseId}/${testDocumentId}_page3_img1.png`,
         extractedText: 'Exhibit text from page 3',
         confidence: 92,
+        ocrOutcome: { outcome: 'ok', textLength: 24 },
       });
     });
 
@@ -321,24 +323,113 @@ describe('ExhibitExtractor', () => {
       expect(mockOcrEngine.recognizeImage).toHaveBeenCalledTimes(1);
     });
 
-    it('should deduplicate images with identical buffers', async () => {
-      const sharedBuffer = largeBuffer('same');
-      const mockImages = [
-        { pageNumber: 1, imageIndex: 0, buffer: sharedBuffer, width: 800, height: 600 },
-        { pageNumber: 2, imageIndex: 0, buffer: sharedBuffer, width: 800, height: 600 },
-        { pageNumber: 3, imageIndex: 0, buffer: sharedBuffer, width: 800, height: 600 },
-      ];
+    // Production runs the targeted path. The other one is for a document with no
+    // exhibit, motion or poppler data. Both must treat a repeated image the same.
+    describe.each(['targeted', 'legacy'])('repeated images (%s path)', (path) => {
+      let shown: ExtractedImage[];
+      const showImages = (images: ExtractedImage[]) => { shown = images; };
+      const extract = (options: ExhibitExtractionOptions = {}) => {
+        mockPdfParser.extractImages = jest.fn().mockResolvedValue(shown);
+        mockPdfParser.extractImagesForPages = jest.fn(async (_file: string, pages: Set<number>) => shown.filter(i => pages.has(i.pageNumber)));
+        return extractor.extractExhibits(testFilePath, testCaseId, testDocumentId, undefined, undefined, {
+          ...options,
+          ...(path === 'targeted' ? { worthyImagePages: new Set(shown.map(i => i.pageNumber)) } : {}),
+        });
+      };
 
-      mockPdfParser.extractImages.mockResolvedValue(mockImages);
-      mockOcrEngine.recognizeImage.mockResolvedValue({ text: 'letterhead', confidence: 95 });
+      // Changed on purpose by docs/tasks/94-repeated-exhibit-images.md. It used to
+      // expect the first page only.
+      it('should write an exhibit for every page that shows the same image, with one OCR call', async () => {
+        const sharedBuffer = largeBuffer('same');
+        showImages([3, 9, 14].map(pageNumber => (
+          { pageNumber, imageIndex: 0, buffer: sharedBuffer, width: 800, height: 600 }
+        )));
+        mockOcrEngine.recognizeImage.mockResolvedValue({ text: 'photo of the receipt', confidence: 95 });
 
-      const result = await extractor.extractExhibits(testFilePath, testCaseId, testDocumentId);
+        const result = await extract();
 
-      // Only the first occurrence should be kept
-      expect(result.totalCount).toBe(1);
-      expect(result.exhibits[0].pageNumber).toBe(1);
-      expect(mockOcrEngine.recognizeImage).toHaveBeenCalledTimes(1);
-      expect(fs.writeFile).toHaveBeenCalledTimes(1);
+        expect(result.exhibits.map(e => [e.pageNumber, e.extractedText])).toEqual([
+          [3, 'photo of the receipt'], [9, 'photo of the receipt'], [14, 'photo of the receipt'],
+        ]);
+        expect(new Set(result.exhibits.map(e => e.imagePath)).size).toBe(3);
+        expect(mockOcrEngine.recognizeImage).toHaveBeenCalledTimes(1);
+      });
+
+      it('should keep one exhibit when a page shows the same image twice', async () => {
+        const sharedBuffer = largeBuffer('same');
+        showImages([0, 1].map(imageIndex => (
+          { pageNumber: 3, imageIndex, buffer: sharedBuffer, width: 800, height: 600 }
+        )));
+        mockOcrEngine.recognizeImage.mockResolvedValue({ text: 'photo', confidence: 95 });
+
+        const result = await extract();
+        expect(result.totalCount).toBe(1);
+      });
+
+      it.each([
+        ['a small logo on 50 pages', 300, 200, 50],
+        ['a small logo on 2 pages', 300, 200, 2],
+        ['a page-size background on 50 pages', 1700, 2200, 50],
+      ])('should keep only the first copy of %s', async (_name, width, height, pageCount) => {
+        const logo = largeBuffer('logo');
+        showImages(Array.from({ length: pageCount }, (_, i) => (
+          { pageNumber: i + 1, imageIndex: 0, buffer: logo, width, height }
+        )));
+        mockOcrEngine.recognizeImage.mockResolvedValue({ text: 'letterhead', confidence: 95 });
+
+        const result = await extract();
+
+        expect(result.exhibits.map(e => e.pageNumber)).toEqual([1]);
+        expect(mockOcrEngine.recognizeImage).toHaveBeenCalledTimes(1);
+      });
+
+      it('should count rejected OCR, and not ask again for each page (task 97)', async () => {
+        const sharedBuffer = largeBuffer('same');
+        showImages([3, 9, 14].map(pageNumber => (
+          { pageNumber, imageIndex: 0, buffer: sharedBuffer, width: 800, height: 600 }
+        )));
+        mockOcrEngine.recognizeImage.mockResolvedValue({
+          text: '', confidence: 0, rejected: true, rejectionReasons: ['repetition-loop'], rejectedTextLength: 9000,
+        });
+
+        const result = await extract();
+
+        expect(mockOcrEngine.recognizeImage).toHaveBeenCalledTimes(1);
+        expect(result.ocrRejectedCount).toBe(3);
+        expect(result.ocrFailedCount).toBe(0);
+        expect(result.exhibits[0].ocrOutcome).toEqual({
+          outcome: 'rejected', reasons: ['repetition-loop'], textLength: 0, fullLength: 9000,
+        });
+      });
+
+      it('should return only the pages asked for, and decide on repeats from the whole document', async () => {
+        const photo = largeBuffer('same');
+        const logo = largeBuffer('logo');
+        showImages([1, 2, 3].flatMap(pageNumber => [
+          { pageNumber, imageIndex: 0, buffer: logo, width: 300, height: 200 },
+          { pageNumber, imageIndex: 1, buffer: photo, width: 800, height: 600 },
+        ]));
+        mockOcrEngine.recognizeImage.mockResolvedValue({ text: 'text', confidence: 95 });
+
+        const result = await extract({ onlyPages: new Set([2]) });
+
+        expect(result.exhibits.map(e => e.imagePath)).toEqual([expect.stringContaining('_page2_img1')]);
+      });
+    });
+
+    it('should write the text of a page once when the page has several images', async () => {
+      const images = ['a', 'b', 'c'].map((c, imageIndex) => ({ pageNumber: 4, imageIndex, buffer: largeBuffer(c), width: 800, height: 600 }));
+      mockPdfParser.extractImagesForPages = jest.fn().mockResolvedValue(images);
+      const text = 'Lease page with a lot of text. '.repeat(20);
+
+      const result = await extractor.extractExhibits(testFilePath, testCaseId, testDocumentId, undefined, undefined, {
+        worthyImagePages: new Set([4]),
+        pages: [{ pageNumber: 4, text, textDensity: text.length }],
+      });
+
+      expect(result.totalCount).toBe(3);
+      expect(result.exhibits.map(e => e.extractedText).filter(Boolean)).toEqual([text]);
+      expect(mockOcrEngine.recognizeImage).not.toHaveBeenCalled();
     });
 
     it('should keep distinct large images that pass all filters', async () => {
