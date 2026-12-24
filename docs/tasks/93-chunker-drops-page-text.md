@@ -57,7 +57,10 @@ The old and the new chunker on the same 8,261 stored pages, read-only:
 | Rows that only gained a heading | 4,262 |
 | Headings not in their page's chunks | 8,465 before, 27 after. The 27 are over 192 characters, and the heading limit cuts their middle. |
 | Long figures without their middle | 186 before, 8 after. In the 8, the sample falls on a split. |
-| Reporter's record: 1,414 pages, 3,350 rows | 0 rows changed, 0 line ranges changed |
+| Reporter's record, transcript pages: 1,414 pages, 3,350 rows | 0 rows changed, 0 line ranges changed |
+| All 21 reporter's records and 4 clerk's records: each old row that is still there, through the citation code | 0 of 16,991 citations changed |
+
+Reporter's records also hold pages with normal blocks. They gain 42 rows, with the same citations as their page had.
 
 ## Risks
 

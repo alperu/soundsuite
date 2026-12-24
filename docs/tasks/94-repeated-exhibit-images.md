@@ -50,7 +50,7 @@ Remove the page skip. The OCR cache does not stop a second call for the same ima
 |---|---|---|
 | 1 | Write an exhibit entry for every page that shows the image. | ✅ In both extractor paths. |
 | 2 | Check that two copies read at the same time do not both call OCR. Do not retry a rejected image once for each page. | ✅ One call for each image, whatever its result. |
-| 3 | Keep a guard for letterheads and logos: a size limit, and a cap or a "repeated" mark. | ✅ First copy only, when the image is under 250,000 pixels or on more than 10 pages. The log counts the rest. |
+| 3 | Keep a guard for letterheads and logos: a size limit, and a cap or a "repeated" mark. | ✅ First copy only, when the image is under 250,000 pixels, on more than 10 pages, or on more than half of the document. A later copy on a page with 200 or more characters of text is skipped: there the row would hold the page text again, not the text of the image. The log counts the rest. |
 | 4 | Skip page OCR only where the extractor returned text. | ✅ An OCR error on such a page does not fail the document. |
 | 5 | Change the old test on purpose. | ✅ |
 | 6 | For the second fault: count images on a page against copies of its text. If they match, write the page text once. | ✅ They match. The other images keep an entry without text. |
@@ -58,10 +58,12 @@ Remove the page skip. The OCR cache does not stop a second call for the same ima
 ## Risks
 
 - A logo on 200 pages could add 200 rows. Item 3 must ship with item 1.
-- The two limits in item 3 are a judgement. The PDF files are not on the machine, so nobody measured them. A real
+- The limits in item 3 are a judgement. The PDF files are not on the machine, so nobody measured them. A real
   exhibit on more than 10 pages still gets exhibit text on its first page only. Page OCR covers its other pages when
   they have under 50 characters.
-- Item 4 adds OCR time: exhibit pages with no text now go to page OCR.
+- Item 4 adds OCR time: exhibit pages with no text now go to page OCR. An image that pages share goes to page OCR
+  once. But when it gives no text, each page is drawn and read once. On 50 synthetic pages with one background that
+  OCR rejects, that is 52 calls. Before this task it was 1, and the pages stayed without text.
 - In a reporter's record, a scanned exhibit page can now get page text. If the scan shows a numbered transcript, a tool
   can read those numbers as lines. This was so before for scanned pages outside an exhibit range.
 - Three tests in the extractor suite already fail for another reason. Note them before you start.
@@ -72,6 +74,7 @@ Remove the page skip. The OCR cache does not stop a second call for the same ima
 |---|---|---|
 | One synthetic image on pages 3, 9 and 14 | Text for all three pages, one OCR call | Fails: page 3 only |
 | A small logo on 50 pages | Does not add 50 rows | — |
+| A large letterhead on 6 digital pages of 20, or on every page of a short document | One row | — |
 | A page in an exhibit range where the extractor found nothing | Page OCR runs | Fails |
 
 All rows pass now: `exhibit-extractor.test.ts` and `page-ocr-outcomes.test.ts` in `src/lib/ingestion/__tests__/`.
