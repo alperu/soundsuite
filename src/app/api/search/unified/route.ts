@@ -20,6 +20,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { requireApiAccess } from '@/lib/api/route-guard';
 import { getToolRegistry } from '@/lib/mcp/get-tool-registry';
 
 interface UnifiedSearchBody {
@@ -35,6 +36,9 @@ interface UnifiedSearchBody {
 }
 
 export async function POST(request: NextRequest) {
+  const denied = await requireApiAccess(request, { label: 'search/unified', allowAdminSession: true });
+  if (denied) return denied;
+
   let body: UnifiedSearchBody;
   try {
     body = (await request.json()) as UnifiedSearchBody;

@@ -11,6 +11,7 @@ jest.mock('@/lib/db/config', () => ({
   getConfig: jest.fn(),
 }));
 
+import { NextRequest } from 'next/server';
 import { POST } from '../route';
 import { completeAI } from '@/lib/ai/ai-provider';
 import { getConfig } from '@/lib/db/config';
@@ -18,10 +19,11 @@ import { getConfig } from '@/lib/db/config';
 const mockCompleteAI = completeAI as jest.MockedFunction<typeof completeAI>;
 const mockGetConfig = getConfig as jest.MockedFunction<typeof getConfig>;
 
-function makeReq(body: unknown): import('next/server').NextRequest {
-  return {
-    json: async () => body,
-  } as unknown as import('next/server').NextRequest;
+function makeReq(body: unknown): NextRequest {
+  return new NextRequest('http://localhost/api/search/axon-generate', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
 }
 
 beforeEach(() => {

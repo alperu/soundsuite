@@ -1503,7 +1503,10 @@ const [hoverChip, setHoverChip] = useState<{ expression: string; displayName: st
       const params = new URLSearchParams({ query: directQuery.trim(), ...(directCaseId && { caseId: directCaseId }) });
       const res = await fetch(`${endpoint}?${params}`);
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error?.message || 'Search failed');
+      if (!res.ok) {
+        // The access check sends `error` as a string, the search sends an object.
+        throw new Error(data.error?.message || (typeof data.error === 'string' && data.error) || 'Search failed');
+      }
       setDirectResults(data.results || []);
       setDirectSearchTime(Math.round(performance.now() - t0));
     } catch (err) {

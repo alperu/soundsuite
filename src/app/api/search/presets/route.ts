@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireApiAccess } from '@/lib/api/route-guard';
 import { prisma } from '@/lib/db/prisma';
 
 export const dynamic = 'force-dynamic';
@@ -27,7 +28,10 @@ function toWire(p: { id: string; name: string; version: number; settings: unknow
 }
 
 /** GET /api/search/presets — list all saved presets, oldest first. */
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const denied = await requireApiAccess(request, { label: 'search/presets GET', allowAdminSession: true });
+  if (denied) return denied;
+
   try {
     const presets = await prisma.searchPreset.findMany({ orderBy: { createdAt: 'asc' } });
     return NextResponse.json({ presets: presets.map(toWire) });
@@ -41,6 +45,9 @@ export async function GET() {
  * ({presets: [...]}, used by the one-time IndexedDB migration).
  */
 export async function POST(request: NextRequest) {
+  const denied = await requireApiAccess(request, { label: 'search/presets POST', allowAdminSession: true });
+  if (denied) return denied;
+
   try {
     const body = await request.json();
     const items: PresetPayload[] = Array.isArray(body?.presets)

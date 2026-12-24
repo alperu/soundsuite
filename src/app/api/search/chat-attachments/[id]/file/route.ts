@@ -1,12 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireApiAccess } from '@/lib/api/route-guard';
 import * as fs from 'fs/promises';
 import { prisma } from '@/lib/db/prisma';
 import { chatAttachmentFilePath } from '@/lib/chat/chat-attachment-paths';
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const denied = await requireApiAccess(request, { label: 'search/chat-attachments/[id]/file', allowAdminSession: true });
+  if (denied) return denied;
+
   const { id } = await params;
   const row = await prisma.chatAttachment.findUnique({ where: { id } });
   if (!row) {

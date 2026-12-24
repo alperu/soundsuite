@@ -17,6 +17,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 
+import { requireApiAccess } from '@/lib/api/route-guard';
 import { completeAI, type AIMessage } from '@/lib/ai/ai-provider';
 import { getConfig } from '@/lib/db/config';
 import { parseBooleanQuery } from '@/lib/search/boolean-query';
@@ -27,6 +28,9 @@ export const dynamic = 'force-dynamic';
 const MAX_LEN = 500;
 
 export async function POST(req: NextRequest) {
+  const denied = await requireApiAccess(req, { label: 'search/axon-generate', allowAdminSession: true });
+  if (denied) return denied;
+
   let body: { english?: unknown };
   try {
     body = await req.json();

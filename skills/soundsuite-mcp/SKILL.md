@@ -761,13 +761,14 @@ fetch it bare; the one useful read is `?resolve=localModels`.
 ## 11. Known state
 
 - **Loopback is unchanged** — no session, no key needed. From any other origin, `/api/mcp/*`,
-  `/api/config`, `/api/cases`, `/api/docs/info`, `/api/admin/*` and `POST /api/search/deep`
+  `/api/config`, `/api/cases`, `/api/docs/info`, `/api/admin/*` and every `/api/search/*` route
   all return 401 without an admin session or an `MCP_API_KEYS` credential.
 - Sidecar routes stay exempt by design: `/api/health` and `/api/admin/gpu-fleet` (GET)
   answer uncredentialed from any origin — master discovery depends on it.
 - A forged single `X-Forwarded-For: 127.0.0.1` still passes and **cannot be closed at this
   layer**; loopback binding is the real control.
-- `MCP_AUTH_STRICT_LOOPBACK=routed` also makes `POST /api/search/deep` refuse loopback.
+- `MCP_AUTH_STRICT_LOOPBACK=routed` also makes `POST /api/search/deep` and `POST /api/search/ai` refuse loopback
+  without a key or an admin session.
 - `structuredContent` returns `true` through the proxy.
 - `:3001` is dormant dead code, not a second surface.
 - **`git` run through `device_bash` cannot remove its own lock files.** A commit leaves a

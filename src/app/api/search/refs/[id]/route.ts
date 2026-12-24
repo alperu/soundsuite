@@ -12,6 +12,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { requireApiAccess } from '@/lib/api/route-guard';
 import { prisma } from '@/lib/db/prisma';
 
 interface RefLookupResult {
@@ -21,9 +22,12 @@ interface RefLookupResult {
 }
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const denied = await requireApiAccess(request, { label: 'search/refs/[id]', allowAdminSession: true });
+  if (denied) return denied;
+
   const { id } = await params;
   if (!id) {
     return NextResponse.json(

@@ -16,6 +16,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { requireApiAccess } from '@/lib/api/route-guard';
 import path from 'path';
 import { parseBooleanQuery } from '@/lib/search/boolean-query';
 import { extractFieldFilters, resolvePrismaFilters } from '@/lib/search/boolean-to-fts';
@@ -29,6 +30,9 @@ interface Body {
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
+  const denied = await requireApiAccess(request, { label: 'search/chunk-preview', allowAdminSession: true });
+  if (denied) return denied;
+
   let body: Body;
   try {
     body = (await request.json()) as Body;

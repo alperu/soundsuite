@@ -9,6 +9,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 
+import { requireApiAccess } from '@/lib/api/route-guard';
 import {
   interpretQuery,
   type CaseIndexEntry,
@@ -82,6 +83,9 @@ function extractIntrinsicTags(row: any): Record<string, boolean> {
 }
 
 export async function POST(request: NextRequest) {
+  const denied = await requireApiAccess(request, { label: 'search/interpret', allowAdminSession: true });
+  if (denied) return denied;
+
   let body: { text?: unknown };
   try {
     body = await request.json();

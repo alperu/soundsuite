@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireApiAccess } from '@/lib/api/route-guard';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as crypto from 'crypto';
@@ -12,6 +13,9 @@ import {
 import { logger } from '@/lib/logger';
 
 export async function GET(request: NextRequest) {
+  const denied = await requireApiAccess(request, { label: 'search/chat-attachments GET', allowAdminSession: true });
+  if (denied) return denied;
+
   const chatId = request.nextUrl.searchParams.get('chatId');
   if (!chatId) {
     return NextResponse.json({ error: 'chatId required' }, { status: 400 });
@@ -38,6 +42,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const denied = await requireApiAccess(request, { label: 'search/chat-attachments POST', allowAdminSession: true });
+  if (denied) return denied;
+
   try {
     const formData = await request.formData();
     const chatId = formData.get('chatId') as string | null;

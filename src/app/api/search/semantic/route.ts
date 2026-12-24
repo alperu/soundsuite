@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireApiAccess } from '@/lib/api/route-guard';
 import { getToolRegistry } from '@/lib/mcp/get-tool-registry';
 
 export async function GET(request: NextRequest) {
+  const denied = await requireApiAccess(request, { label: 'search/semantic', allowAdminSession: true });
+  if (denied) return denied;
+
   try {
     const searchParams = request.nextUrl.searchParams;
     const query = searchParams.get('query');

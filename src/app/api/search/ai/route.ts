@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireApiAccess } from '@/lib/api/route-guard';
 import { streamAI } from '@/lib/ai/ai-provider';
 import { streamRlm } from '@/lib/ai/stream-rlm';
 import { AIProviderKey, AI_PROVIDERS, AI_PROVIDER_KEYS } from '@/lib/ai/models';
@@ -20,6 +21,9 @@ import { prisma } from '@/lib/db/prisma';
  *   {"type":"error","error":"..."}
  */
 export async function POST(request: NextRequest) {
+  const denied = await requireApiAccess(request, { label: 'search/ai', profile: 'routed', allowAdminSession: true });
+  if (denied) return denied;
+
   try {
     const body = await request.json();
     const {

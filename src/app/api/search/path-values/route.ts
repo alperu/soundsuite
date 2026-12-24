@@ -21,6 +21,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { requireApiAccess } from '@/lib/api/route-guard';
 import { prisma } from '@/lib/db/prisma';
 
 // — Allowlists (kept in sync with boolean-to-fts.ts) —
@@ -100,6 +101,9 @@ function caseIdsFromScope(scope: ScopeChip[]): string[] {
 }
 
 export async function GET(request: NextRequest) {
+  const denied = await requireApiAccess(request, { label: 'search/path-values', allowAdminSession: true });
+  if (denied) return denied;
+
   try {
     const url = new URL(request.url);
     const pathParam = url.searchParams.get('path') ?? '';
