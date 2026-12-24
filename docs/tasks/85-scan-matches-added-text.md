@@ -69,7 +69,8 @@ All rows pass now: `scan-for-pattern-match-in.test.ts` and `context-line.test.ts
 
 **Found in the review:** ingest puts the highlights and comments of a PDF in front of the added line. In such a chunk
 the helper found no added line, so a match in a comment or in the summary was `page`, and `verify_citation` said
-`verified`. The helper now takes `annotations` of the row and splits both off. No row of the local copy has an
+`verified`. The helper now takes `annotations` of the row and splits both off. If the text does
+not start with the markers of its annotations, `verify_citation` does not use that chunk. No row of the local copy has an
 annotation; the server was not checked. The readiness route does not send `annotations`, so it still counts a comment as
 page text.
 

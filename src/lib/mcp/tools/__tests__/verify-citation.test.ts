@@ -32,6 +32,9 @@ beforeAll(async () => {
   await page('doc-a', 6, 'Page 6');
   await page('doc-a', 7, [8, 9, 10, 11, 12, 13].map((n, i) => `${n}  ${['Then he said', 'that he had', 'paid it', 'all in', 'dollars and', 'left at once.'][i]}`).join('\n'));
   await page('doc-a', 30, `The clerk shall file the order. ${LONG}`);
+  const note = { type: 'highlight', author: 'A. Reader', comment: 'the witness lied about it', coveredText: 'The brass key' };
+  await page('doc-a', 20, `[HIGHLIGHTED by A. Reader: "the witness lied about it"] "The brass key"\n[Case: Roe | Summary: a purple feather]\n\nThe brass key was on the table. ${LONG}`, { metadata: { annotations: JSON.stringify([note]) } });
+  await page('doc-a', 21, `[OLD NOTE] the clock was wrong\nThe green gate was shut. ${LONG}`, { metadata: { annotations: JSON.stringify([note]) } });
   await page('doc-b', 3, `The clerk shall file the order. The copper kettle was sold. ${LONG}`);
   await page('doc-b', 9, `The clerk shall file the order. ${LONG}`);
   await page('doc-draft', 1, `It is ordered that the gate stays open. ${LONG}`);
@@ -112,6 +115,17 @@ describe('the verdicts', () => {
     const res = await check({ quote: 'the moon is made of cheese' });
     expect(res.all.notes.join(' ')).toContain('does not prove');
     expect(res.pageTextLength).toBeGreaterThan(80);
+  });
+
+  it.each([
+    ['the text beside a comment', 'the brass key was on the table', 20, 'verified'],
+    ['the comment of a reader', 'the witness lied about it', 20, 'not-matched'],
+    ['the summary after the comment', 'a purple feather', 20, 'not-matched'],
+    // The comment cannot be told from the page, so the chunk is not used.
+    ['a chunk with other markers than its annotations', 'the clock was wrong', 21, 'cannot-check'],
+    ['the page text of that chunk', 'the green gate was shut', 21, 'cannot-check'],
+  ])('reads the annotations from the store: %s', async (_name, quote, page, verdict) => {
+    expect((await check({ quote, page })).verdict).toBe(verdict);
   });
 
   it('says what a quotation over two pages can hide', async () => {

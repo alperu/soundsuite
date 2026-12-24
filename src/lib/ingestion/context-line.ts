@@ -19,25 +19,27 @@ import { buildAnnotationMarkers } from './annotation-extractor';
 
 const CONTEXT_LINE = /^\[(?:Case|Filing|Summary): [\s\S]*?\]\n\n/;
 
-/** The markers at the start of `text`, built again from the row's `annotations`. */
-function markersOf(text: string, annotations?: string): string {
+/** The markers at the start of `text`, built again from the row's `annotations`. `null`: they are not there. */
+function markersOf(text: string, annotations?: string): string | null {
   if (!annotations) return '';
   try {
     // A passage can be cut inside a character, and the store keeps that half as U+FFFD.
     const markers = buildAnnotationMarkers(JSON.parse(annotations)).replace(/\p{Cs}/gu, '\uFFFD');
-    return text.startsWith(markers) ? markers : '';
+    return text.startsWith(markers) ? markers : null;
   } catch {
-    return '';
+    return null;
   }
 }
 
 /**
  * Split a chunk into the added text and the page text. `context + page` is the input.
  * Send the `annotations` of the row, or its markers stay in the page text.
+ * `unsure`: the text does not start with those markers, so `page` can hold a comment.
  */
-export function splitContextLine(text: string, annotations?: string): { context: string; page: string } {
-  const markers = markersOf(text, annotations);
+export function splitContextLine(text: string, annotations?: string): { context: string; page: string; unsure?: true } {
+  const found = markersOf(text, annotations);
+  const markers = found ?? '';
   const line = CONTEXT_LINE.exec(text.slice(markers.length))?.[0] ?? '';
   const context = markers + line;
-  return { context, page: text.slice(context.length) };
+  return { context, page: text.slice(context.length), ...(found === null ? { unsure: true as const } : {}) };
 }

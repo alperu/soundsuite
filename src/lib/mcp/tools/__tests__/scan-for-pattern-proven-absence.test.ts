@@ -128,6 +128,17 @@ describe('a word that the document writes with other letters', () => {
   });
 });
 
+it.each([[{ pattern: '\\blied\\b' }, 'fts+regex'], [{ pattern: '[l]ied' }, 'full-scan']])(
+  'reads the annotations from the store: %j', async (params, strategy) => {
+    await setUp([]);
+    const annotations = JSON.stringify([{ type: 'comment', comment: 'she lied', coveredText: 'key' }]);
+    await real.add(['[COMMENT] she lied\nThe key was there.'], { metadata: { annotations } });
+    await real.store.optimizeIndex();
+    const res = await real.scan(params);
+    expect(res.strategy).toBe(strategy);
+    expect(res.results.map((r: any) => r.matchIn)).toEqual(['context']);
+  });
+
 describe('a word the index drops', () => {
   it('finds a word whose stem is a stopword', async () => {
     await setUp(['She was willing to sign.']);

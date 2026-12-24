@@ -52,7 +52,10 @@ function toPiece(row: SearchResult): Piece {
   // A long run of spaces says nothing, and `findQuote` looks only near a word.
   const clean = (s: string, cut: boolean) =>
     foldQuoteText(s).toLowerCase().split(cut ? ' ... ' : '\0').join(GAP).replace(/[^\S\n]{3,}/g, '  ').replace(/\n\s*\n/g, '\n\n');
-  let raw = splitContextLine(row.text, row.metadata.annotations).page;
+  const split = splitContextLine(row.text, row.metadata.annotations);
+  // A comment that cannot be told from the page must not verify a quotation.
+  if (split.unsure) return { page, heading: '', body: GAP, blockType, orders: blockOrders };
+  let raw = split.page;
 
   if (blockType) {
     let heading = '';

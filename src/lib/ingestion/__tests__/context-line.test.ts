@@ -39,8 +39,8 @@ describe('splitContextLine', () => {
   });
 
   it.each([['no markers in the text', '[{"type":"highlight","coveredText":"x"}]'], ['a value that is not JSON', '{']])(
-    'leaves the text whole: %s', (_name, stored) => {
-      expect(splitContextLine(PAGE, stored)).toEqual({ context: '', page: PAGE });
+    'leaves the text whole, and says that it is not sure: %s', (_name, stored) => {
+      expect(splitContextLine(PAGE, stored)).toEqual({ context: '', page: PAGE, unsure: true });
     });
 
   it('keeps a repeated section heading in the page text', () => {
