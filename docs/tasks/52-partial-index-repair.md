@@ -247,7 +247,7 @@ asserts only on shape.
 
 ## Amendment 2026-12-24 — a repair can remove good rows
 
-**Done (2026-12-24, not deployed).** A synthetic repair showed all four faults. The line numbers are from before the
+**Done (2026-12-24, not deployed).** A synthetic repair showed the first three faults. The fourth was read in code. The line numbers are from before the
 change, in `src/app/api/documents/[id]/reindex-pages/route.ts`.
 
 | Fault | Where |
@@ -270,8 +270,9 @@ exhibit text, no other page gains rows, and the new rows are marked as draft.
 - An old exhibit row stays when the repair reads no new text for its image.
 - The acceptance row passes: `reindex-pages/__tests__/repair-exhibit-rows.test.ts` runs the real route, chunker and
   vector store on synthetic pages.
-- A repair of a page with an image now reads the text of the whole document, for each batch. No one has timed this on
-  a large record.
+- A repair of a page with an image now reads the text of the whole document and its image list, for each batch. Without
+  an exhibit or motion range it also decodes the images of every page with a large image. No one has timed this on a
+  large record.
 
 **Open fault: a repair takes the line numbers from a reporter's record page.** The repair reads text without line breaks
 (`extractTextForPages`). A full ingest reads a reporter's record by line (`extractTextForRR`). On a synthetic page the
