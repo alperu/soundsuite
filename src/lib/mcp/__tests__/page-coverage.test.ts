@@ -58,6 +58,12 @@ beforeAll(async () => {
 afterAll(() => real.cleanup());
 beforeEach(() => { clearCorpusDenominatorCache(); dbPath = real.dbPath; });
 
+it('does not give the figures of one profile to another', async () => {
+  expect((await getCorpusDenominator(ctx()))!.indexedChunks).toBe(8);
+  dbPath = '/nonexistent/other-profile/lancedb';
+  expect((await getCorpusDenominator(ctx()))!.indexedChunks).toBeNull();
+});
+
 const ONE = { pagesTotal: 5, pagesWithChunk: 3, pagesNoText: 1, pagesUnexplained: 1 };
 
 describe('page figures', () => {

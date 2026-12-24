@@ -234,7 +234,8 @@ export async function getCorpusDenominator(
   context: ToolExecutionContext,
   caseIds?: string[],
 ): Promise<CorpusDenominator | null> {
-  const key = scopeKey(caseIds);
+  // Each profile has its own store.
+  const key = `${lancedbPath()}|${scopeKey(caseIds)}`;
   const hit = cache.get(key);
   if (hit && hit.expires > Date.now()) return hit.value;
 
