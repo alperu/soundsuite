@@ -64,12 +64,20 @@ All rows pass now: `scan-for-pattern-proven-absence.test.ts`, on a real index.
 The task also fixes a third case. A pattern such as `\bGarcía\b|\bLópez\b` was cut at the accent, so the search
 asked for `Garc` and `pez`. It now asks for the folded words.
 
-## A gap that is still open
+## Accents: closed in the review (2026-12-24)
 
 The index cuts the ending of a word before it removes the accents. So `résumés` in a document is stored in another
-form than `resumes` in a pattern. `\bresumes\b|\bzircon\b` does not find it and still says "proven". Verified on a
-test table. The local store has 3,227 different accented words. The plain spelling does not reach 467 of them; 102 of
-those are in 5 or more chunks. Many may be OCR errors; nobody checked. A full scan finds such a word.
+form than `resumes` in a pattern, and `\bresumes\b|\bzircon\b` said "proven" with the word in the table. Also, the
+fold of the tool left `ı`, `ø`, `ł`, `đ`, `æ`, `ß` and some others as they were, so not even a full scan found them.
+
+- The fold now turns these letters into the letters that the index uses.
+- Before a keyword answer claims that it is complete, the tool reads the rows with a letter outside a-z. If one of
+  them matches and the keyword search did not give it, the tool runs a full scan and says why.
+
+Local copy: 203 of the 2,842 words with such letters, each sent as `\bword\b`. Before: 89 false "proven absent". After: 0
+(5 words get "proven absent" because they touch a digit or a `_`, so `\b` does not match there).
+**Cost:** a keyword search that ends its answer takes about 0.3 s more on 40,837 chunks. A search that needs the full
+scan takes up to 2 s.
 
 ## Out of scope
 

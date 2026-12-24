@@ -39,7 +39,7 @@ number, remove the added line, remove repeated headings and overlap, then join.
 
 A join is exact only when the index shows that one chunk follows the other. The structured chunker stores the
 block numbers, so a step over a number shows left-out text. In the older chunks, an exact overlap of 20
-characters or more shows it. In all other places the text gets a mark. An exact match cannot cross the mark.
+characters or more shows it. When the index lost a chunk number between two chunks, they never join. In all other places the text gets a mark. An exact match cannot cross the mark.
 A near match can, with the reason `missing-text`.
 
 ## Measured (local copy, 91 documents, counts only)

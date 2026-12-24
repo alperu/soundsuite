@@ -66,6 +66,9 @@ more than one case, so an item may name its own case.
 - More reasons for `cannot-check`: `little-text` (the page has less text than the quotation) and
   `altered-quote` (the quotation holds `...` or `[ ]`, and it is not found as it stands).
 - A quotation cannot use a printed line number as a word.
+- A part of a number is not exact: "5 percent" against ".5 percent" or "-5 percent", or "2 acres" against "5½ acres", is a
+  `near-match` (`punctuation`).
+- An answer with an `across-pages` item has a note: text can stand between the two parts.
 
 ## Measured (local copy, 40,837 chunks, 5 cases, counts only)
 
@@ -92,6 +95,8 @@ The limit is 150 items and the time limit is 10 seconds. The server was not meas
   need fewer than 150 items in one call.
 - **A page join can hide a footer or a signature block.** The index does not say what it left out at the end of
   a page. So `across-pages` means that the words are on the two pages, in order, and `pages` names both.
+- **A quotation can leave out the words around it.** "guilty" is `verified` on a page that says "not guilty". The tool
+  checks the words that it gets, not what they leave out.
 - There is no minimum quote length. A quotation of one or two words is `verified` easily and proves little.
 
 ## Acceptance

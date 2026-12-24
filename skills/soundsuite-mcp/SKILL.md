@@ -172,7 +172,7 @@ citation fields.
 
 **Count only `matchIn: "page"` rows as a quotation.** Most chunks start with a line that the
 indexer added: `[Case: … | Filing: … | Summary: …]`. A row with `matchIn: "context"` matches only
-in that line. A model writes the summary, so the words may be in no document. `warnings[]` says
+in that line, or in a comment that a reader put in the PDF. A model writes the summary, so the words may be in no document. `warnings[]` says
 how many rows on the page are like that.
 
 **Lines of a transcript match.** `matchLineStart` and `matchLineEnd` are the lines of `match`, read from the
@@ -552,6 +552,8 @@ await ss.exec('verify_citation', { items: [
 
 - `page` is the PDF page (`pageBasis: 'pdf'`), not the number printed on it.
 - Send a quotation with `...` or `[t]he` in parts, one item for each unchanged part.
+- `verified` speaks only for the words that you send. "guilty" is `verified` on a page that says "not guilty", so read
+  the words around it.
 - `verified` does not mean "filed". A row with `draft: true` cites an unfiled working copy.
 - Capital letters may differ in a `verified` row. The tool does not check line numbers, paraphrases or case law.
 

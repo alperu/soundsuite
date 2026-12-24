@@ -160,5 +160,6 @@ Measured on a local copy of 40,837 chunks, one common word, KB of JSON:
 - "The server already knows the total on the full-scan path" is **false**. The full scan stops one row past
   `limit`, so it does not know the total. A true `totalMatches` needs a read of the whole scope (2 to 3 seconds
   here). Item 4 stays open. For plain text, `patterns` ([task 92](./92-status-for-each-phrase.md)) gives a `count`.
-- There is no `completeness` field in this tool's answer. The words are in `warnings`, and they stay in full.
+- When this task was done, the answer had no `completeness` field. [Task 24](./24-completeness-object.md) added it later the same
+  day (1.15.0). `fields` works on rows only, so it stays in full.
 - A scan row has no draft mark today, so there was none to keep. This task did not add one.
