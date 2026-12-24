@@ -15,6 +15,7 @@ import {
   resolveOrCreatePerson,
   readCurrentValue,
   valuesEqual,
+  unchangedSince,
   pickExcerpt,
   normalizeIsoDate,
   isLikelyValidName,
@@ -81,8 +82,8 @@ export interface FillTagsRequest {
     field: HaystackTagField;
     proposedValue?: unknown;
     personSeed?: { name: string; marker: 'judge' | 'courtReporter' | 'courtClerk' | null };
-    /** Optional — used only for the ActionLog `beforeValue`. The server
-     * re-reads the DB row for the authoritative current value before writing. */
+    /** The stored value the user saw, null when empty. The server writes only
+     * when it is still the stored value. Required when a value is stored. */
     currentValue?: unknown;
   }>;
   /** When true, response includes per-filing diagnostics (durationMs, primaryDocumentId, error). */
@@ -130,6 +131,24 @@ export interface FillTagSuggestion {
   };
 }
 
+/** Why an accepted entry was not saved. */
+export type ApplyReason =
+  | 'changed-since-scan'
+  | 'no-current-value'
+  | 'no-value'
+  | 'unknown-field'
+  | 'filing-not-found'
+  | 'person-not-saved'
+  | 'save-failed';
+
+export interface ApplyResult {
+  filingId: string;
+  field: string;
+  /** `skipped`: the stored value is not the one the user saw. */
+  status: 'applied' | 'skipped' | 'failed';
+  reason?: ApplyReason;
+}
+
 /**
  * Response shape for POST /api/cases/[id]/fill-haystack-tags.
  */
@@ -140,6 +159,8 @@ export interface FillTagsResponse {
   suggestions: FillTagSuggestion[];
   /** When dryRun=false, the (filingId, field) pairs that were persisted. */
   applied?: Array<{ filingId: string; field: HaystackTagField; actionLogId: string }>;
+  /** When dryRun=false, one result for each accept[] entry, in order. */
+  results?: ApplyResult[];
   /** Optional info / error message. */
   note?: string;
 }
@@ -221,6 +242,7 @@ export async function POST(
           scanned: 0,
           suggestions: [],
           applied: [],
+          results: [],
           note: 'dryRun=false but accept[] is empty — no writes performed',
         });
       }
@@ -232,6 +254,7 @@ export async function POST(
       for (const t of targets) targetByFilingId.set(t.filingId, t);
 
       const applied: Array<{ filingId: string; field: HaystackTagField; actionLogId: string }> = [];
+      const results: ApplyResult[] = [];
       const modelTag = primary ? `${primary.provider}:${primary.model}` : 'apply-only';
 
       const writeAttemptLog = async (args: {
@@ -241,6 +264,7 @@ export async function POST(
         beforeValue: unknown;
         afterValue: unknown;
         errorMessage?: string;
+        beforeFilingDate?: string | null;
       }) => {
         return (prisma as any).actionLog.create({
           data: {
@@ -259,6 +283,7 @@ export async function POST(
               suggestionSource: 'ai',
               model: modelTag,
               ...(args.errorMessage ? { errorMessage: args.errorMessage } : {}),
+              ...(args.beforeFilingDate ? { beforeFilingDate: args.beforeFilingDate } : {}),
             }),
           },
         });
@@ -268,19 +293,40 @@ export async function POST(
 
       for (const entry of acceptList) {
         const field = entry.field as HaystackTagField;
+        const refuse = (status: 'skipped' | 'failed', reason: ApplyReason) =>
+          results.push({ filingId: entry.filingId, field, status, reason });
         if (!HAYSTACK_TAG_FIELDS.includes(field)) {
           console.warn(`[tag-fill] APPLY rejected ${entry.filingId}::${field}: unknown field`);
+          refuse('failed', 'unknown-field');
           continue;
         }
         const target = targetByFilingId.get(entry.filingId);
         if (!target) {
           console.warn(`[tag-fill] APPLY filing=${entry.filingId} field=${field} → target not found`);
+          refuse('failed', 'filing-not-found');
           continue;
         }
 
-        // Re-read the authoritative current value from the DB. Don't trust the
-        // client's currentValue — it's only used as a hint.
-        const beforeValue = readCurrentValue(target.row, field) ?? null;
+        // Read the row again: the scan can be days old, and an entry before this
+        // one can have changed it. Write only over the value the user saw.
+        let beforeValue: unknown;
+        try {
+          const row = await (prisma as any)[target.model].findUnique({ where: { id: target.filingId } });
+          beforeValue = readCurrentValue(row, field) ?? null;
+        } catch (err) {
+          console.warn(`[tag-fill] APPLY read failed filing=${target.filingId}: ${err instanceof Error ? err.message : String(err)}`);
+          refuse('failed', 'save-failed');
+          continue;
+        }
+        if (!unchangedSince(beforeValue, entry.currentValue)) {
+          const reason = entry.currentValue === undefined ? 'no-current-value' : 'changed-since-scan';
+          console.warn(`[tag-fill] APPLY filing=${target.filingId} field=${field} → ${reason}`);
+          await writeAttemptLog({
+            target, field, status: 'skipped', beforeValue, afterValue: null, errorMessage: reason,
+          }).catch(() => undefined);
+          refuse('skipped', reason);
+          continue;
+        }
 
         // Motion-kind filings carry `fileRef` as a tag-only ref (no
         // `documentId` column on the Motion table). The haystack `commitEntity`
@@ -295,6 +341,7 @@ export async function POST(
             target, field, status: 'failed', beforeValue, afterValue: null,
             errorMessage: 'No proposedValue or personSeed in accept[] entry',
           }).catch(() => undefined);
+          refuse('failed', 'no-value');
           continue;
         }
 
@@ -311,6 +358,7 @@ export async function POST(
               target, field, status: 'failed', beforeValue, afterValue: null,
               errorMessage: `Could not resolve or create Person "${entry.personSeed.name}"`,
             }).catch(() => undefined);
+            refuse('failed', 'person-not-saved');
             continue;
           }
           afterValue = { _kind: 'ref', val: person.id };
@@ -321,6 +369,13 @@ export async function POST(
         console.log(`[tag-fill] APPLY trying filing="${target.filingTitle}" field=${field} → ${displayAfter}`);
 
         try {
+          // This save also sets Filing.filingDate. Keep the old date for undo
+          // when no tag holds it.
+          const beforeFilingDate = field === 'filedOn' && beforeValue == null
+            ? dayOf((await (prisma as any).filing.findUnique({
+                where: { id: target.filingId }, select: { filingDate: true },
+              }))?.filingDate)
+            : null;
           const commitResult = await commitEntity({
             id: target.filingId,
             kind: target.kind,
@@ -332,13 +387,15 @@ export async function POST(
               target, field, status: 'failed', beforeValue, afterValue,
               errorMessage: `commitEntity rejected: ${commitResult.errGridJson ?? 'unknown'}`,
             }).catch(() => undefined);
+            refuse('failed', 'save-failed');
             continue;
           }
           const log = await writeAttemptLog({
-            target, field, status: 'committed', beforeValue, afterValue,
+            target, field, status: 'committed', beforeValue, afterValue, beforeFilingDate,
           });
           console.log(`[tag-fill] APPLY committed filing=${target.filingId} field=${field} actionLogId=${log.id}`);
           applied.push({ filingId: target.filingId, field, actionLogId: log.id });
+          results.push({ filingId: target.filingId, field, status: 'applied' });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           console.warn(`[tag-fill] APPLY write path failed filing=${target.filingId} field=${field}: ${msg}`);
@@ -346,6 +403,7 @@ export async function POST(
             target, field, status: 'failed', beforeValue, afterValue,
             errorMessage: msg,
           }).catch(() => undefined);
+          refuse('failed', 'save-failed');
         }
       }
 
@@ -356,6 +414,7 @@ export async function POST(
         scanned: targets.length,
         suggestions: [],
         applied,
+        results,
       });
     }
 

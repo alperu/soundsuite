@@ -15,6 +15,7 @@
  *     field:     string,              // e.g. 'filedOn', 'judgeRef'
  *     beforeValue: unknown,           // ISO date / Hayson ref / null
  *     afterValue:  unknown,
+ *     beforeFilingDate?: string,      // Filing.filingDate, when no tag held it
  *     reverted?:   boolean,           // flipped to true after a successful revert
  *   })
  *
@@ -28,12 +29,19 @@
  *                          | 'case_id_mismatch' | 'invalid_detail'
  *                          | 'already_reverted' | 'commit_failed' }
  * 404:    { ok: false, error: 'action_log_not_found' }
+ * 409:    { ok: false, error: 'changed_since_apply' }  the tag no longer holds
+ *         `afterValue`, so someone changed it after the fill
  * 500:    { ok: false, error: string }
  */
 
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db/prisma';
 import { commitEntity } from '@/app/api/haystack/[op]/route';
+import { dayOf } from '@/lib/filings/day';
+import { writeFilingDate } from '@/lib/filings/filed-date';
+import { kindToModel, readCurrentValue, unchangedSince } from '@/lib/tag-fill/extractor';
+import { FilingsCacheService } from '@/services/filings-cache';
+import type { HaystackTagField } from '../route';
 
 export const dynamic = 'force-dynamic';
 
@@ -48,6 +56,7 @@ interface TagFillDetail {
   field: string;
   beforeValue: unknown;
   afterValue?: unknown;
+  beforeFilingDate?: string;
   reverted?: boolean;
 }
 
@@ -138,6 +147,13 @@ export async function POST(
       );
     }
 
+    // Undo only the value this fill wrote, not a later edit.
+    const model = kindToModel(detail.kind);
+    const row = model ? await (prisma as any)[model].findUnique({ where: { id: detail.filingId } }) : null;
+    if (!unchangedSince(readCurrentValue(row, detail.field as HaystackTagField), detail.afterValue)) {
+      return NextResponse.json({ ok: false, error: 'changed_since_apply' }, { status: 409 });
+    }
+
     // Write the pre-fill value back onto the filing row via the same
     // commit path the rest of the panel uses. Bypasses any extractor logic
     // — we trust the snapshot captured at apply time.
@@ -152,6 +168,14 @@ export async function POST(
         { ok: false, error: 'commit_failed', detail: result.errGridJson },
         { status: 400 },
       );
+    }
+
+    // The save above emptied Filing.filingDate with the tag. Put back the date
+    // that had no tag.
+    const day = detail.field === 'filedOn' && detail.beforeValue == null ? dayOf(detail.beforeFilingDate) : null;
+    if (day) {
+      await writeFilingDate(prisma, detail.filingId, day);
+      await new FilingsCacheService().invalidateCaseFilings(caseId);
     }
 
     // Mark the ActionLog so a second click can't double-revert. We re-stringify

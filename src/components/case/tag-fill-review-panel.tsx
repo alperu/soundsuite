@@ -24,6 +24,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
+  ApplyReason,
   FillTagSuggestion,
   FillTagsResponse,
   HaystackTagField,
@@ -131,7 +132,21 @@ function confidencePill(c: FillTagSuggestion['confidence']) {
   return 'bg-gray-100 text-gray-600 border-gray-200';
 }
 
-function rowKey(s: FillTagSuggestion): string {
+const NOT_SAVED: Record<ApplyReason, string> = {
+  'changed-since-scan': 'Not saved: the tag changed after the scan. Run the scan again to compare.',
+  'no-current-value': 'Not saved: the tag has a value that this proposal did not compare. Run the scan again.',
+  'no-value': 'Not saved: the proposal has no value.',
+  'unknown-field': 'Not saved: this tag cannot be filled here.',
+  'filing-not-found': 'Not saved: the filing no longer exists.',
+  'person-not-saved': 'Not saved: we could not find or create the person.',
+  'save-failed': 'Not saved: the save failed. Try again.',
+};
+
+const NOT_UNDONE: Record<string, string> = {
+  changed_since_apply: 'the tag changed after this fill, so nothing was undone',
+};
+
+function rowKey(s: { filingId: string; field: string }): string {
   return `${s.filingId}::${s.field}`;
 }
 
@@ -195,6 +210,8 @@ export function TagFillReviewPanel({
   const [accepted, setAccepted] = useState<Set<string>>(() => new Set());
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
+  /** rowKey → why the last apply did not save the row. */
+  const [notSaved, setNotSaved] = useState<Map<string, string>>(() => new Map());
   const [view, setView] = useState<'suggestions' | 'recent'>('suggestions');
 
   // ── recent fills view state ─────────────────────────────────────────────
@@ -350,24 +367,21 @@ export function TagFillReviewPanel({
         setApplyError(msg);
         return;
       }
-      // Prefer the server's `applied.length` since Agent E silently skips
-      // commits that fail mid-batch. Fall back to acceptList.length when the
-      // response shape is older (no applied field).
-      let appliedCount = acceptList.length;
-      try {
-        const d = (await res.json()) as { applied?: unknown[] };
-        if (Array.isArray(d.applied)) appliedCount = d.applied.length;
-      } catch {
-        /* keep default */
-      }
-      onApplied?.({ accepted: appliedCount });
-      onClose();
+      const results = ((await res.json()) as FillTagsResponse).results ?? [];
+      const saved = results.filter((r) => r.status === 'applied').map(rowKey);
+      const failed = results.filter((r) => r.status !== 'applied');
+      setNotSaved(new Map(failed.map((r) => [rowKey(r), NOT_SAVED[r.reason ?? 'save-failed']])));
+      setAccepted(new Set());
+      // A saved row must not come back from the stored batch.
+      if (saved.length > 0) onDeleteSuggestions?.(saved);
+      onApplied?.({ accepted: saved.length });
+      if (failed.length === 0) onClose();
     } catch (e) {
       setApplyError(e instanceof Error ? e.message : 'Network error');
     } finally {
       setApplying(false);
     }
-  }, [accepted, applying, suggestions, caseId, onApplied, onClose]);
+  }, [accepted, applying, suggestions, caseId, onApplied, onClose, onDeleteSuggestions]);
 
   // ── Load recent fills when the user switches to that view ──────────────
   const loadRecent = useCallback(async () => {
@@ -375,7 +389,7 @@ export function TagFillReviewPanel({
     setRecentError(null);
     try {
       const res = await fetch(
-        `/api/admin/action-logs?caseId=${encodeURIComponent(caseId)}&logType=tag-fill&limit=50`,
+        `/api/admin/action-logs?caseId=${encodeURIComponent(caseId)}&logType=tag-fill&status=committed,reverted&limit=50`,
       );
       if (!res.ok) {
         setRecentError(`Failed to load (HTTP ${res.status})`);
@@ -450,7 +464,7 @@ export function TagFillReviewPanel({
         setRecent((prev) =>
           prev.map((r) =>
             r.id === entry.id
-              ? { ...r, status: `error: ${errCode || res.status}` }
+              ? { ...r, status: `error: ${NOT_UNDONE[errCode] ?? (errCode || res.status)}` }
               : r,
           ),
         );
@@ -610,6 +624,7 @@ export function TagFillReviewPanel({
                   rows={g.rows}
                   accepted={accepted}
                   expanded={expanded}
+                  notSaved={notSaved}
                   onToggleRow={toggleRow}
                   onToggleExpanded={toggleExpanded}
                   onDeleteRow={onDeleteSuggestions ? deleteOne : undefined}
@@ -671,6 +686,7 @@ interface SuggestionGroupProps {
   rows: FillTagSuggestion[];
   accepted: Set<string>;
   expanded: Set<string>;
+  notSaved: Map<string, string>;
   onToggleRow(key: string): void;
   onToggleExpanded(key: string): void;
   onDeleteRow?(key: string): void;
@@ -681,6 +697,7 @@ function SuggestionGroup({
   rows,
   accepted,
   expanded,
+  notSaved,
   onToggleRow,
   onToggleExpanded,
   onDeleteRow,
@@ -751,6 +768,9 @@ function SuggestionGroup({
                   </span>
                 )}
               </div>
+              {notSaved.has(key) && (
+                <p role="alert" className="mt-1 text-[11px] text-red-700">{notSaved.get(key)}</p>
+              )}
               {excerpt && (
                 <div className="mt-1">
                   <button

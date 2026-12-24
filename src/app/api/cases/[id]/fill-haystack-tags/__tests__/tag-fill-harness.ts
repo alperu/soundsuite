@@ -54,7 +54,12 @@ function table() {
     rows,
     findUnique: jest.fn(async ({ where }: any) => rows.find((r) => matches(r, where)) ?? null),
     findFirst: jest.fn(async ({ where }: any = {}) => rows.find((r) => matches(r, where)) ?? null),
-    findMany: jest.fn(async ({ where, take }: any = {}) => rows.filter((r) => matches(r, where)).slice(0, take)),
+    // Rows go in by time, so a "newest first" read is the list turned round.
+    findMany: jest.fn(async ({ where, take, orderBy }: any = {}) => {
+      const found = rows.filter((r) => matches(r, where))
+      return (orderBy?.createdAt === 'desc' ? found.reverse() : found).slice(0, take)
+    }),
+    count: jest.fn(async ({ where }: any = {}) => rows.filter((r) => matches(r, where)).length),
     create: jest.fn(async ({ data }: any) => {
       const row = { id: `row-${rows.length + 1}`, ...data }
       rows.push(row)

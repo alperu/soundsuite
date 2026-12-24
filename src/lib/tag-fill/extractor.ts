@@ -120,7 +120,8 @@ export async function loadFilingTargets(
   const filings = await (prisma as any).filing.findMany({
     where,
     select: { id: true, title: true, filingType: true },
-    take: 50,
+    // A caller that names the filings gets all of them.
+    take: filingIds && filingIds.length > 0 ? undefined : 50,
   });
 
   const targets: ResolvedFilingTarget[] = [];
@@ -571,6 +572,15 @@ export function valuesEqual(a: unknown, b: unknown): boolean {
   if (dayA && dayB) return dayA === dayB;
   const idA = refId(a);
   return idA !== null && idA === refId(b);
+}
+
+/**
+ * Is the stored value still the one that was seen before? Two empty values are
+ * the same. Use it before a write, so a later edit by hand is never replaced.
+ */
+export function unchangedSince(stored: unknown, seen: unknown): boolean {
+  const empty = (v: unknown) => v == null || v === '';
+  return empty(stored) || empty(seen) ? empty(stored) && empty(seen) : valuesEqual(stored, seen);
 }
 
 // ─── Public: pick the best supporting excerpt for a value ────────────────────

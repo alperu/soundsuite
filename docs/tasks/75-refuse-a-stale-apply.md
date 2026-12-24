@@ -1,6 +1,6 @@
 # Tag-fill must not overwrite a value that changed after the scan
 
-**Status:** Proposed · **Effort:** S · **Priority:** P0 · **Created:** 2026-12-24
+**Status:** Done 2026-12-24 · **Effort:** S · **Priority:** P0 · **Created:** 2026-12-24
 **Plan:** [`../PLAN-case-tags-and-persona-picker.md`](../PLAN-case-tags-and-persona-picker.md)
 **Depends on:** [72](./72-one-filed-date.md) (the compare function)
 **Related:** [`../PLAN-haystack-mcp-agentic-etl.md`](../PLAN-haystack-mcp-agentic-etl.md) §7, rule 4
@@ -48,29 +48,30 @@ Return one result for each entry. Keep the panel open when any entry fails, and 
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Add the check to apply. Compare dates by day and people by id. | ☐ |
-| 2 | If the stored tag has a value and the request does not say what the user saw, refuse it. | ☐ |
-| 3 | Add the check to undo, against `afterValue` in the log row. | ☐ |
-| 4 | Return `results: [{ filingId, field, status, reason }]`. Keep `applied` for the callers that read it. | ☐ |
-| 5 | Panel: keep failed rows on screen with the reason. | ☐ |
-| 6 | Load all filings that an apply names, not the first 50. | ☐ |
-| 7 | "Recent changes": ask the server for `committed` and `reverted` rows only. The log route takes one `status` today (`src/app/api/admin/action-logs/route.ts:22`, `:30`), so let it take a list. Undo sets `reverted` (`src/app/api/cases/[id]/fill-haystack-tags/revert/route.ts:160-166`). | ☐ |
+| 1 | Add the check to apply. Compare dates by day and people by id. | ✅ `unchangedSince` in `src/lib/tag-fill/extractor.ts`. The route reads the row again before each entry, and before it makes a person |
+| 2 | If the stored tag has a value and the request does not say what the user saw, refuse it. | ✅ |
+| 3 | Add the check to undo, against `afterValue` in the log row. | ✅ The answer is 409 `changed_since_apply`. Undo of `filedOn` also puts back a filing date that had no tag |
+| 4 | Return `results: [{ filingId, field, status, reason }]`. Keep `applied` for the callers that read it. | ✅ |
+| 5 | Panel: keep failed rows on screen with the reason. | ✅ Saved rows leave the stored batch |
+| 6 | Load all filings that an apply names, not the first 50. | ✅ |
+| 7 | "Recent changes": ask the server for `committed` and `reverted` rows only. The log route takes one `status` today (`src/app/api/admin/action-logs/route.ts:22`, `:30`), so let it take a list. Undo sets `reverted` (`src/app/api/cases/[id]/fill-haystack-tags/revert/route.ts:160-166`). | ✅ |
 
 ## Risks
 
-- **Someone can still change the tag between the check and the save.** With one user this is rare. Put both in one transaction if the save function allows it.
+- **Someone can still change the tag between the check and the save.** With one user this is rare. The save function opens its own
+  transaction, so the check stays outside it. It runs right before the save.
 - **"Recent changes" needs admin access** (`action-logs/route.ts:15-16`). Do not loosen that here.
 
 ## Acceptance
 
-| Check | Expected | Today |
+| Check | Expected | Now |
 |---|---|---|
-| Scan, change the tag by hand, then apply | The hand-made value stays. The result says `changed-since-scan`. | Fails |
-| Apply, change the tag by hand, then undo | The hand-made value stays | Fails |
-| Clerk's Record: stored date equals the date the user saw | The apply is allowed | New check; must pass |
-| Apply 3 entries, 1 of them bad | Two saved. The third is named with its reason. | Fails |
-| Apply for 60 invented filings | 60 results | Fails |
-| One applied change, one undone change, then three scans of 19 invented filings | "Recent changes" still lists both | Expected to fail: 114 newer rows, limit 50. Read in code, not run. |
+| Scan, change the tag by hand, then apply | The hand-made value stays. The result says `changed-since-scan`. | Passes; was a failure |
+| Apply, change the tag by hand, then undo | The hand-made value stays | Passes; was a failure |
+| Clerk's Record: stored date equals the date the user saw | The apply is allowed | Passes |
+| Apply 3 entries, 1 of them bad | Two saved. The third is named with its reason. | Passes; was a failure |
+| Apply for 60 invented filings | 60 results | Passes; was a failure |
+| One applied change, one undone change, then three scans of 19 invented filings | "Recent changes" still lists both | Passes; was a failure |
 
 ## Out of scope
 
