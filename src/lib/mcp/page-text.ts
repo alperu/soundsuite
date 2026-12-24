@@ -50,7 +50,7 @@ function toPiece(row: SearchResult): Piece {
   // A long run of spaces says nothing, and `findQuote` looks only near a word.
   const clean = (s: string, cut: boolean) =>
     foldQuoteText(s).toLowerCase().split(cut ? ' ... ' : '\0').join(GAP).replace(/[^\S\n]{3,}/g, '  ').replace(/\n\s*\n/g, '\n\n');
-  let raw = splitContextLine(row.text).page;
+  let raw = splitContextLine(row.text, row.metadata.annotations).page;
 
   if (blockType) {
     let heading = '';

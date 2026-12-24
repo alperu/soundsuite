@@ -103,6 +103,25 @@ describe('scan_for_pattern — matchIn', () => {
     expect(res.results[0].matchIn).toBe('context');
   });
 
+  it.each([[{ pattern: 'witness lied|amber ledger' }], [{ patterns: ['witness lied', 'amber ledger'] }]])(
+    'marks a match in the comment of a reader as context: %j', async (params) => {
+      const annotations = JSON.stringify([{ type: 'comment', author: 'A. Reader', comment: 'the witness lied', coveredText: 'x' }]);
+      const text = `[COMMENT by A. Reader] the witness lied\n${CONTEXT}Nothing else was said.`;
+      const context = makeContext([text]);
+      const { scanTextColumn, search } = context.vectorStore as any;
+      for (const read of [scanTextColumn, search]) {
+        const plain = read.getMockImplementation();
+        read.mockImplementation(async (o: any) =>
+          (await plain(o)).map((r: any) => ({ ...r, metadata: { ...r.metadata, annotations } })));
+      }
+      const res = await (new ScanForPatternTool() as any).executeImpl(params, context, CONFIG);
+      if (res.phrases) {
+        expect(res.phrases.map((p: any) => [p.count, p.contextOnly])).toEqual([[0, 1], [0, 1]]);
+      } else {
+        expect(res.results.map((r: any) => r.matchIn)).toEqual(['context']);
+      }
+    });
+
   it('looks in the page text first for an unverified keyword row', async () => {
     const res = await scan(
       [`${CONTEXT}The ledger is violet.`, `${CONTEXT}Nothing else was said.`],

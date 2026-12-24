@@ -561,7 +561,7 @@ interface RowMatch extends MatchLines, MatchKind {
  * for a transcript only: other filings hold numbered lists that look the same.
  */
 function locateMatch(
-  text: string,
+  { text, metadata }: SearchResult,
   patterns: RegExp[],
   { fold, isTranscript, snippetChars, tolerant }: {
     fold: boolean;
@@ -571,7 +571,7 @@ function locateMatch(
     tolerant?: RegExp | null;
   },
 ): RowMatch {
-  const { context: addedLine, page } = splitContextLine(text);
+  const { context: addedLine, page } = splitContextLine(text, metadata.annotations);
   // Always from the page: the added line is not something to quote.
   const cut = (start: number, end: number): Pick<RowMatch, 'text' | 'textCut'> => {
     const part = snippetChars ? snippetAround(page, start, end, snippetChars) : text;
@@ -1293,7 +1293,7 @@ export class ScanForPatternTool extends BaseMCPTool<
         const kept = keepInScope(batch, target.rowScope);
         dropped += kept.dropped;
         for (const row of kept.rows) {
-          const { page } = splitContextLine(row.text);
+          const { page } = splitContextLine(row.text, row.metadata.annotations);
           const pageText = fold ? foldText(page) : page;
           const wholeText = page === row.text ? null : fold ? foldText(row.text) : row.text;
           for (const p of phrases) {
@@ -1333,11 +1333,11 @@ export class ScanForPatternTool extends BaseMCPTool<
     if (params.ocrTolerant && scanned > 0 && phrases.some((p) => p.count === 0)) warnings.push(OCR_RULES);
 
     const crossed = new Set<string>();
-    const results = await this.enrichRows([...rows.values()].filter((r) => listed.has(r.chunkId)), context, scopeIds, (text, isTranscript) => {
+    const results = await this.enrichRows([...rows.values()].filter((r) => listed.has(r.chunkId)), context, scopeIds, (row, isTranscript) => {
       const matches: PhraseMatch[] = [];
       let first: RowMatch = { match: '' };
       for (const p of phrases) {
-        const located = locateMatch(text, [p.regex!], {
+        const located = locateMatch(row, [p.regex!], {
           fold, isTranscript, snippetChars: params.snippetChars, tolerant: p.tolerant,
         });
         const { text: _text, textCut: _textCut, matchIn, ...hit } = located;
@@ -1390,7 +1390,7 @@ export class ScanForPatternTool extends BaseMCPTool<
     rows: SearchResultRow[],
     context: ToolExecutionContext,
     scopeIds: string[],
-    locate: (text: string, isTranscript: boolean) => TMatch,
+    locate: (row: SearchResultRow, isTranscript: boolean) => TMatch,
   ) {
     // Per-case citation context (formatter + volume counts + docket number)
     // for every case in scope. `caseIds` gets the same quality `caseId` does;
@@ -1424,7 +1424,7 @@ export class ScanForPatternTool extends BaseMCPTool<
 
         const citationInput = buildRecordCitationInput(result, document, caseCtx);
         const { filingType, volumeNumber, caseNumber } = citationInput;
-        const located = locate(result.text, isReportersRecordType(filingType));
+        const located = locate(result, isReportersRecordType(filingType));
         const formatted = caseCtx.formatter.format(citationInput);
 
         return {
@@ -1942,7 +1942,7 @@ export class ScanForPatternTool extends BaseMCPTool<
       const strict = prepared.strictRegex;
       const crossed = limitedResults.some((r) => {
         // The page text is what a caller quotes, so check the break there when it matches.
-        const { page } = splitContextLine(r.text);
+        const { page } = splitContextLine(r.text, r.metadata.annotations);
         if (tolerant && !matchesExactly(r.text)) return false; // it has its own warning
         return !strict.test(foldFor(matchesExactly(page) ? page : r.text));
       });
@@ -1951,13 +1951,13 @@ export class ScanForPatternTool extends BaseMCPTool<
       }
     }
 
-    const enrichedResults = await this.enrichRows(limitedResults, context, scopeIds, (text, isTranscript) => {
+    const enrichedResults = await this.enrichRows(limitedResults, context, scopeIds, (row, isTranscript) => {
       const options = { fold: foldEnabled, isTranscript, snippetChars: params.snippetChars };
-      const hit = locateMatch(text, matchRegex ? [matchRegex] : [], { ...options, tolerant });
+      const hit = locateMatch(row, matchRegex ? [matchRegex] : [], { ...options, tolerant });
       if (hit.match || keywords.length === 0) return hit;
       // Snippet for a row the regex did not match (`mode: 'keyword'`): the first
       // keyword, in the same folded text, so it agrees with recall about spelling.
-      const byKeyword = locateMatch(text, keywords.map((kw) => {
+      const byKeyword = locateMatch(row, keywords.map((kw) => {
         const folded = foldEnabled ? foldText(kw) : kw;
         return new RegExp(`\\b${escapeLiteral(folded)}\\b`, 'i');
       }), options);
@@ -1972,7 +1972,7 @@ export class ScanForPatternTool extends BaseMCPTool<
     if (contextOnly > 0) {
       warnings.push(
         `${contextOnly} of the ${enrichedResults.length} rows on this page match only in the context ` +
-        'line that the indexer adds to a chunk (case, filing type, summary) — `matchIn: "context"`. ' +
+        'line that the indexer adds to a chunk (case, filing type, summary, a comment in the PDF) — `matchIn: "context"`. ' +
         'That line is not on the page. Do not quote these rows or count them as uses of the phrase.',
       );
     }

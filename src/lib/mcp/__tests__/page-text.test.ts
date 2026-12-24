@@ -83,6 +83,14 @@ describe('text that the indexer put in', () => {
     expect(hits(rows, 'lantern fell')).toEqual(['exact@1']);
   });
 
+  it('leaves out the comment of a reader, and the added line after it', () => {
+    const annotations = JSON.stringify([{ type: 'highlight', comment: 'the witness lied', coveredText: 'The lantern' }]);
+    const rows = [chunk(1, '[HIGHLIGHTED: "the witness lied"] "The lantern"\n[Case: Roe | Summary: a silver spoon]\n\nThe lantern fell.', { annotations })];
+    expect(hits(rows, 'the witness lied')).toEqual([]);
+    expect(hits(rows, 'a silver spoon')).toEqual([]);
+    expect(hits(rows, 'the lantern fell')).toEqual(['exact@1']);
+  });
+
   it('leaves out a heading that is repeated at the top of a chunk', () => {
     const rows = [block(1, 'The lantern fell', [1], 'BACKGROUND'), block(1, 'by the tin roof.', [2], 'BACKGROUND')];
     expect(hits(rows, 'fell by the tin roof')).toEqual(['exact@1']);
