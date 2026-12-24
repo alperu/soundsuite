@@ -50,10 +50,51 @@ const LOOP_ERROR_RE = /token repeat limit/i;
  * normal page to 9 characters, so it goes second. Every output still passes
  * the quality gate.
  */
-const LOOP_BACKUPS: ReadonlyArray<{ name: string; scale?: number; options?: Record<string, number> }> = [
+interface OcrBackup { name: string; scale?: number; options?: Record<string, number> }
+
+const LOOP_BACKUPS: ReadonlyArray<OcrBackup> = [
   { name: 'downscale-0.6', scale: 0.6 },
   { name: 'repeat-penalty-1.3', options: { repeat_penalty: 1.3, repeat_last_n: 256 } },
 ];
+
+/**
+ * What to try when the server stops early (bug 2026-12-24): HTTP 200 with
+ * `done: false`, no `done_reason`, and only the first part of the page. Seen on
+ * Ollama 0.34.0 and 0.34.1, not on 0.40.5. The same image is cut at the same
+ * place every time, so an identical retry is wasted. Measured on two real cut
+ * pages: 95 % and 80 % width read both in full; 60 % width was cut on both, and
+ * repeat_penalty 1.3 on one, so those go last.
+ */
+const CUT_BACKUPS: ReadonlyArray<OcrBackup> = [
+  { name: 'downscale-0.95', scale: 0.95 },
+  { name: 'downscale-0.8', scale: 0.8 },
+  ...LOOP_BACKUPS,
+];
+
+/** 'length' = the answer reached num_predict; 'stopped-early' = no end marker. */
+type CutReason = 'stopped-early' | 'length';
+
+function cutReason(result: { done?: boolean; done_reason?: string }): CutReason | null {
+  if (result.done === false) return 'stopped-early';
+  return result.done_reason === 'length' ? 'length' : null;
+}
+
+/**
+ * The part of a cut answer worth keeping, or '' for none. Only plain page text
+ * is kept: a cut table looks complete and is wrong, which is worse than none.
+ */
+function usableCutText(text: string, task: OcrTask): string {
+  if (task !== 'ocr') return '';
+  const quality = assessOcrOutput(text, { task });
+  return quality.ok ? text : (quality.salvagedText ?? '');
+}
+
+function cutResult(kept: string, reason: CutReason, fullLength: number): OCRResult {
+  const rejectionReasons = [`cut-off:${reason}`];
+  return kept
+    ? { text: kept, confidence: 1.0, salvaged: true, truncated: true, salvagedFromLength: fullLength, rejectionReasons }
+    : { text: '', confidence: 0, rejected: true, rejectionReasons, rejectedTextLength: fullLength };
+}
 
 class OcrLoopError extends Error {
   constructor(message: string) { super(message); this.name = 'OcrLoopError'; }
@@ -307,6 +348,14 @@ export class OllamaOCREngine implements ITaskOCREngine {
         const text = (result.response || '').trim();
         const durationMs = Date.now() - startTime;
 
+        const cut = cutReason(result);
+        if (cut === 'stopped-early') {
+          logger.warn('Ollama stopped before the end of the page — trying the cut backups', {
+            host, model: this.model, task, textLength: text.length, durationMs,
+          });
+          return await this.recover(host, imageBuffer, task, CUT_BACKUPS, text);
+        }
+
         // Quality gate: reject hallucinated garbage (repetition loops,
         // unexpected script, LaTeX recitation, letter soup) instead of
         // indexing it as page text. Empty text downstream = "no OCR text"
@@ -348,7 +397,7 @@ export class OllamaOCREngine implements ITaskOCREngine {
           logger.warn('Ollama OCR output is a repetition loop — trying the loop backups', {
             model: this.model, task, textLength: text.length, durationMs, reasons: quality.reasons,
           });
-          return await this.recoverFromLoop(host, imageBuffer, task);
+          return await this.recover(host, imageBuffer, task, LOOP_BACKUPS);
         }
         if (!quality.ok) {
           logger.warn('Ollama OCR output failed quality gate — discarding', {
@@ -377,6 +426,13 @@ export class OllamaOCREngine implements ITaskOCREngine {
           };
         }
 
+        if (cut) {
+          logger.warn('Ollama OCR answer reached the length limit — the page text is cut', {
+            model: this.model, task, textLength: text.length, durationMs,
+          });
+          return cutResult(usableCutText(text, task), cut, text.length);
+        }
+
         logger.info('Ollama OCR completed', {
           model: this.model,
           task,
@@ -395,7 +451,7 @@ export class OllamaOCREngine implements ITaskOCREngine {
           logger.warn('Ollama aborted OCR on a token loop — trying the loop backups', {
             host, model: this.model, task, durationMs: Date.now() - startTime,
           });
-          return await this.recoverFromLoop(host, imageBuffer, task);
+          return await this.recover(host, imageBuffer, task, LOOP_BACKUPS);
         }
         lastError = error instanceof Error ? error : new Error(String(error));
         const durationMs = Date.now() - startTime;
@@ -436,19 +492,29 @@ export class OllamaOCREngine implements ITaskOCREngine {
   }
 
   /**
-   * The model looped on this page. Try each LOOP_BACKUPS entry once; accept the
-   * first output that passes the quality gate. If every one loops or fails the
-   * gate, return a REJECTED result (no text) — the same outcome as any other
+   * The model looped on this page, or stopped early (then `cutText` is what it
+   * returned). Try each backup once; accept the first finished output that
+   * passes the quality gate. If none does, return the longest usable cut text,
+   * marked `truncated`. If there is none, return a REJECTED result (no text) — the same outcome as any other
    * quality-gate rejection — rather than throwing: one looping page used to
    * fail its whole document. A non-loop host error still throws.
    * Runs inside recognizeTask's try, so the lease is still released.
    */
-  private async recoverFromLoop(host: string, imageBuffer: Buffer, task: OcrTask): Promise<OCRResult> {
+  private async recover(
+    host: string,
+    imageBuffer: Buffer,
+    task: OcrTask,
+    backups: ReadonlyArray<OcrBackup>,
+    cutText?: string,
+  ): Promise<OCRResult> {
     const prompt = this.caps.promptStyle === 'fixed-task'
       ? (this.caps.taskPrompts?.[task] ?? this.caps.fixedTaskPrompt ?? 'OCR:')
       : OCR_PROMPT;
     const tried: string[] = [];
-    for (const b of LOOP_BACKUPS) {
+    let wasCut = cutText !== undefined;
+    let longestCut = cutText?.length ?? 0;
+    let kept = cutText ? usableCutText(cutText, task) : '';
+    for (const b of backups) {
       const image = b.scale ? await downscale(imageBuffer, b.scale) : imageBuffer;
       if (!image) continue;
       tried.push(b.name);
@@ -477,10 +543,19 @@ export class OllamaOCREngine implements ITaskOCREngine {
         }
         throw new Error(`Ollama returned ${response.status}: ${errorText}`);
       }
-      const text = ((await response.json()).response || '').trim();
+      const result = await response.json();
+      const text = (result.response || '').trim();
+      if (cutReason(result)) {
+        wasCut = true;
+        longestCut = Math.max(longestCut, text.length);
+        const usable = usableCutText(text, task);
+        if (usable.length > kept.length) kept = usable;
+        logger.info('OCR backup was cut too', { backup: b.name, textLength: text.length, durationMs: Date.now() - startTime });
+        continue;
+      }
       const quality = assessOcrOutput(text, { task });
       if (quality.ok) {
-        logger.info('OCR loop backup succeeded', { backup: b.name, task, textLength: text.length, durationMs: Date.now() - startTime });
+        logger.info('OCR backup succeeded', { backup: b.name, task, textLength: text.length, durationMs: Date.now() - startTime });
         return { text, confidence: text.length > 0 ? 1.0 : 0 };
       }
       if (quality.salvagedText) {
@@ -488,6 +563,10 @@ export class OllamaOCREngine implements ITaskOCREngine {
         return { text: quality.salvagedText, confidence: 1.0, salvaged: true, salvagedFromLength: text.length };
       }
       logger.info('OCR loop backup output failed the quality gate', { backup: b.name, reasons: quality.reasons });
+    }
+    if (wasCut) {
+      logger.warn('OCR backups exhausted — the page text is cut', { model: this.model, task, tried, keptChars: kept.length });
+      return cutResult(kept, 'stopped-early', longestCut);
     }
     logger.warn('OCR loop backups exhausted — page has no OCR text', { model: this.model, task, tried });
     return { text: '', confidence: 0, rejected: true, rejectionReasons: ['repetition-loop'], rejectedTextLength: 0 };

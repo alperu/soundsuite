@@ -60,6 +60,11 @@ export interface OCRResult {
   salvaged?: boolean;
   /** Length of the full rejected output, so the shortfall is visible. */
   salvagedFromLength?: number;
+  /**
+   * The server stopped before the end of the page, and every backup did too.
+   * `text` is the longest part it returned. Not cached, so a re-run asks again.
+   */
+  truncated?: boolean;
 }
 
 /**
@@ -128,7 +133,7 @@ export class CachedOCREngine implements ITaskOCREngine {
     const result = await this.inner.recognizeImage(imageBuffer);
     // A rejected result (quality gate, OCR loop) is not cached, so a re-run of
     // the page asks the model again instead of replaying the rejection.
-    if (!result.rejected) this.cache.set(key, result);
+    if (!result.rejected && !result.truncated) this.cache.set(key, result);
     return result;
   }
 
@@ -142,7 +147,7 @@ export class CachedOCREngine implements ITaskOCREngine {
     const cached = this.cache.get(key);
     if (cached) return cached;
     const result = await taskEngine.recognizeTask(imageBuffer, task);
-    if (!result.rejected) this.cache.set(key, result);
+    if (!result.rejected && !result.truncated) this.cache.set(key, result);
     return result;
   }
 

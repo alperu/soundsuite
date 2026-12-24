@@ -301,8 +301,9 @@ export async function POST(
                 page.renderFailed = false;
                 ocrPageCount++;
                 ocrDonePages.add(page.pageNumber);
-                // A few words can be a stamp on a full page: draw the page too.
-                ocrSuccess = ocrResult.text.trim().length >= MIN_OCR_TEXT_LENGTH;
+                // A few words can be a stamp on a full page, and a cut answer
+                // holds only part of it: draw the page too.
+                ocrSuccess = ocrResult.text.trim().length >= MIN_OCR_TEXT_LENGTH && !ocrResult.truncated;
                 logger.info(`Page ${page.pageNumber}: OCR complete via candidate image, density=${page.textDensity}`);
               } else {
                 if (ocrResult.rejected) {
