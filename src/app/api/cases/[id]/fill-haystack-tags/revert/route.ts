@@ -166,8 +166,10 @@ export async function POST(
       return NextResponse.json({ ok: false, error: 'changed_since_apply' }, { status: 409 });
     }
 
-    // Do not put back a link to nobody.
-    const personId = REF_TARGET_TABLE[detail.field] === 'Person' ? refToId(detail.beforeValue) : null;
+    // Do not put back a link to nobody. An old link can read `@person-<id>`.
+    const personId = REF_TARGET_TABLE[detail.field] === 'Person'
+      ? refToId(detail.beforeValue)?.replace(/^person-/, '')
+      : null;
     if (personId && !(await (prisma as any).person.findUnique({ where: { id: personId }, select: { id: true } }))) {
       return NextResponse.json({ ok: false, error: 'person_not_found' }, { status: 409 });
     }

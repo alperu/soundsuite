@@ -166,6 +166,17 @@ describe('undo', () => {
     expect(tagsOf('f1').judgeRef).toEqual({ _kind: 'ref', val: 'p2' })
   })
 
+  it('puts back a link in the old form of an id', async () => {
+    addPerson('p1', 'Omar Sample')
+    addPerson('p2', 'Jane Sample')
+    addFiling('f1', 'Motion', { tags: { judgeRef: '@person-p1' } })
+    const { applied } = await apply([{
+      filingId: 'f1', field: 'judgeRef', proposedValue: { _kind: 'ref', val: 'p2' }, currentValue: '@person-p1',
+    }])
+    expect((await undo(applied[0].actionLogId)).status).toBe(200)
+    expect(tagsOf('f1').judgeRef).toBe('@person-p1')
+  })
+
   it('works on the row the user sees after a change of type', async () => {
     addFiling('f1', 'Motion')
     const { applied } = await apply([filedOn('f1', '2020-01-02'), filedOn('f1', '2020-03-04', '2020-01-02')])
@@ -175,6 +186,16 @@ describe('undo', () => {
     db.motionAttachment.rows[0].tags = { filedOn: '2020-03-04' }
     expect((await undo(applied[1].actionLogId)).status).toBe(200)
     expect(db.motionAttachment.rows[0].tags.filedOn).toBe('2020-01-02')
+    expect(db.filing.rows[0].filingDate.toISOString()).toBe('2020-01-02T00:00:00.000Z')
+  })
+
+  it('writes nothing when the new type has no row yet', async () => {
+    addFiling('f1', 'Motion')
+    const { applied } = await apply([filedOn('f1', '2020-01-02')])
+    db.filing.rows[0].filingType = 'Notice'
+    expect((await undo(applied[0].actionLogId)).status).toBe(409)
+    expect(db.motionAttachment.rows).toEqual([])
+    expect(tagsOf('f1').filedOn).toBe('2020-01-02')
     expect(db.filing.rows[0].filingDate.toISOString()).toBe('2020-01-02T00:00:00.000Z')
   })
 
