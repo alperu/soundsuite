@@ -417,6 +417,16 @@ describe('ExhibitExtractor', () => {
       });
     });
 
+    // Reading the images decodes the whole document, which can take minutes.
+    it('should not read the images when no page asked for can have an exhibit', async () => {
+      mockPdfParser.extractImagesForPages = jest.fn().mockResolvedValue([]);
+      const result = await extractor.extractExhibits(testFilePath, testCaseId, testDocumentId, undefined, undefined, {
+        worthyImagePages: new Set([4]), onlyPages: new Set([2]),
+      });
+      expect(result.exhibits).toEqual([]);
+      expect(mockPdfParser.extractImagesForPages).not.toHaveBeenCalled();
+    });
+
     // A letterhead can be a large image: 1700 x 300 is over the size limit.
     it('should not copy the page text into an exhibit row on every page with a letterhead', async () => {
       const text = 'Lease page with a lot of text. '.repeat(20);

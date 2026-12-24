@@ -405,7 +405,7 @@ export class ExhibitExtractor {
       motionSections: motionSections?.length ?? 0,
     });
 
-    if (targetPages.size === 0) {
+    if (targetPages.size === 0 || (onlyPages && ![...onlyPages].some((p) => targetPages.has(p)))) {
       this.logger.info('No target pages for exhibit extraction', { documentId });
       return { exhibits: [], totalCount: 0, ocrFailedCount: 0, ocrRejectedCount: 0 };
     }
