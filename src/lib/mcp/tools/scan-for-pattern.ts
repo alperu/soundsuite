@@ -1329,6 +1329,14 @@ export class ScanForPatternTool extends BaseMCPTool<
               'proof of absence. Run the scan again.',
         };
       }
+      if (scanned === 0) {
+        return {
+          proven: false,
+          says:
+            'No indexed text in this scope. Nothing was searched. This is not an absence: the ' +
+            'documents may not be indexed.',
+        };
+      }
       return {
         proven: true,
         says:

@@ -70,7 +70,7 @@ Return one entry for each phrase:
 
 ## Result
 
-New tests: `src/lib/mcp/tools/__tests__/scan-for-pattern-phrases.test.ts` (37). 21 of them failed before the fix.
+New tests: `src/lib/mcp/tools/__tests__/scan-for-pattern-phrases.test.ts` (41; 37 at first). 21 of them failed before the fix.
 
 | Phrases in one call | Time for 40,837 chunks (local copy) |
 |---|---|
@@ -82,6 +82,9 @@ The limit is 10 seconds. `count` for two phrases was the same as a separate coun
 
 **Also fixed:** a literal pattern was escaped before it was folded. `…` folds to three dots, so `Wait … for` matched
 any three characters. The tool now folds first.
+
+**Also fixed:** a scan that read 0 chunks could say "proven absent" when the size of the index was not known. It now
+says "Nothing was searched", with `pattern` and with `patterns`.
 
 ## Limits
 

@@ -126,6 +126,29 @@ describe('no absence without a complete scan', () => {
     expect(res.said).not.toMatch(CLAIM);
   });
 
+  it.each([
+    ['patterns', { patterns: ['lantern'] }],
+    ['pattern', { pattern: '[l]antern' }],
+  ])('claims nothing with %s when the index holds no chunk in scope', async (_name, params) => {
+    await setUp(['The lantern fell.']);
+    const empty = { scanTextColumn: async () => [] };
+    const res = await scan(params, { vectorStore: empty });
+    const said = res.data.warnings.join(' ');
+    expect(res.data.phrases?.[0].status ?? 'not-reached').toBe('not-reached');
+    expect(said).toMatch(/not (an absence|proof of absence)/);
+    expect(said).not.toMatch(CLAIM);
+  });
+
+  it('claims nothing when nothing was read and the size of the index is not known', async () => {
+    await setUp(['The lantern fell.']);
+    const empty = { scanTextColumn: async () => [] };
+    const database = { ...real.context().database, document: { groupBy: async () => { throw new Error('no'); } } };
+    const res = await ask({ patterns: ['lantern'] }, { vectorStore: empty, database });
+    expect(res.byPhrase.lantern.status).toBe('not-reached');
+    expect(res.said).toMatch(/Nothing was searched/);
+    expect(res.said).not.toMatch(CLAIM);
+  });
+
   it('claims an absence for the filter only', async () => {
     await setUp(['The lantern fell.', 'A tin roof.', 'A quartz vein.']);
     const res = await ask({ patterns: ['lantern'], whereClauses: ['page_number > 1'] });
@@ -149,6 +172,7 @@ describe('parameters', () => {
     ['mode', { patterns: ['a'], mode: 'keyword' }, /mode/],
     ['perPatternLimit with pattern', { pattern: 'a', perPatternLimit: 2 }, /patterns/],
     ['perPatternLimit 0', { patterns: ['a'], perPatternLimit: 0 }, /perPatternLimit/],
+    ['a part of a row', { patterns: ['a'], perPatternLimit: 1.5 }, /perPatternLimit/],
   ])('refuses %s', async (_name, params, message) => {
     const res = await scan(params);
     expect(res.errorCode).toBe('INVALID_PARAMS');
