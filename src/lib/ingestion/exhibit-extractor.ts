@@ -19,9 +19,10 @@ const MIN_EXHIBIT_AREA = 40_000; // ~200x200
 const MIN_EXHIBIT_BYTES = 5_000; // 5 KB
 /**
  * An image that repeats is indexed on every page that shows it (task 94), unless
- * it looks like a letterhead or a logo: smaller than this area, or on more pages
- * than this. Then only the first copy counts. The two limits are a judgement;
- * no store of real PDFs was at hand to measure them.
+ * it looks like a letterhead or a logo: smaller than this area, on more pages
+ * than this, or on more than half of the document. Then only the first copy
+ * counts. The limits are a judgement; no store of real PDFs was at hand to
+ * measure them.
  */
 const REPEAT_MIN_AREA = 250_000; // px, ~500x500
 const REPEAT_MAX_PAGES = 10;
@@ -237,8 +238,14 @@ export class ExhibitExtractor {
   /**
    * Drops small images, and the repeats that look like a letterhead or a logo.
    * A page that shows the same image twice gets it once.
+   *
+   * `textRichPages`: there the extractor writes the page text and does not read
+   * the image, so a later copy would only put the page text in the index again.
    */
-  private selectImages(images: ExtractedImage[], onlyPages?: Set<number>) {
+  private selectImages(
+    images: ExtractedImage[],
+    { onlyPages, pageCount = Infinity, textRichPages }: { onlyPages?: Set<number>; pageCount?: number; textRichPages?: Set<number> },
+  ) {
     const byHash = new Map<string, SelectedImage[]>();
     let filteredBySize = 0;
     let filteredByRepeat = 0;
@@ -260,9 +267,11 @@ export class ExhibitExtractor {
     const selected: SelectedImage[] = [];
     for (const copies of byHash.values()) {
       const { width, height } = copies[0];
-      const keepAll = width * height >= REPEAT_MIN_AREA && copies.length <= REPEAT_MAX_PAGES;
-      if (!keepAll) filteredByRepeat += copies.length - 1;
-      selected.push(...(keepAll ? copies : copies.slice(0, 1)));
+      const keepRepeats = width * height >= REPEAT_MIN_AREA
+        && copies.length <= REPEAT_MAX_PAGES && copies.length <= pageCount / 2;
+      const kept = copies.filter((c, i) => i === 0 || (keepRepeats && !textRichPages?.has(c.pageNumber)));
+      filteredByRepeat += copies.length - kept.length;
+      selected.push(...kept);
     }
     selected.sort((a, b) => a.pageNumber - b.pageNumber || a.imageIndex - b.imageIndex);
     return {
@@ -384,7 +393,7 @@ export class ExhibitExtractor {
     } else {
       // No information at all — fall back to extracting all images
       this.logger.info('No exhibit boundaries, motion sections, or poppler data — extracting all images', { documentId });
-      return this.extractExhibitsLegacy(filePath, caseId, documentId, boundaries, onProgress, preprocessSettings, ocrConcurrency, onlyPages);
+      return this.extractExhibitsLegacy(filePath, caseId, documentId, boundaries, onProgress, preprocessSettings, ocrConcurrency, onlyPages, pageTexts?.length);
     }
 
     this.logger.info(`Target pages computed for exhibit extraction`, {
@@ -413,7 +422,11 @@ export class ExhibitExtractor {
     }
 
     // Filter: size → repeats
-    const { selected: filteredImages, filteredBySize, filteredByRepeat } = this.selectImages(candidateImages, onlyPages);
+    const { selected: filteredImages, filteredBySize, filteredByRepeat } = this.selectImages(candidateImages, {
+      onlyPages,
+      pageCount: pageTexts?.length,
+      textRichPages: new Set(pageTexts?.filter((p) => p.textDensity >= TEXT_RICH_THRESHOLD).map((p) => p.pageNumber)),
+    });
 
     this.logger.info(`Filtered to ${filteredImages.length} exhibit candidates`, {
       documentId,
@@ -601,6 +614,7 @@ export class ExhibitExtractor {
     preprocessSettings?: ImagePreprocessSettings,
     concurrency?: number,
     onlyPages?: Set<number>,
+    pageCount?: number,
   ): Promise<ExhibitExtractionResult> {
     const images = await this.pdfParser.extractImages(filePath);
 
@@ -613,7 +627,7 @@ export class ExhibitExtractor {
     // outside every exhibit does not hide the copy inside one.
     const useBoundaries = boundaries && boundaries.length > 0;
     const inRange = useBoundaries ? images.filter((i) => isPageInExhibitRange(i.pageNumber, boundaries!)) : images;
-    const { selected: candidateImages, filteredBySize, filteredByRepeat } = this.selectImages(inRange, onlyPages);
+    const { selected: candidateImages, filteredBySize, filteredByRepeat } = this.selectImages(inRange, { onlyPages, pageCount });
 
     this.logger.info(`Legacy filter: ${candidateImages.length} candidates from ${images.length} images`, {
       documentId, filteredBySize, filteredByRepeat, filteredByBoundary: images.length - inRange.length,

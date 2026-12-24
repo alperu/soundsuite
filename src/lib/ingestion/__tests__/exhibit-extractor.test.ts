@@ -417,6 +417,38 @@ describe('ExhibitExtractor', () => {
       });
     });
 
+    // A letterhead can be a large image: 1700 x 300 is over the size limit.
+    it('should not copy the page text into an exhibit row on every page with a letterhead', async () => {
+      const text = 'Lease page with a lot of text. '.repeat(20);
+      const pageNumbers = [1, 2, 3, 4, 5, 6];
+      mockPdfParser.extractImagesForPages = jest.fn().mockResolvedValue(pageNumbers.map(pageNumber => (
+        { pageNumber, imageIndex: 0, buffer: largeBuffer('letterhead'), width: 1700, height: 300 }
+      )));
+
+      const result = await extractor.extractExhibits(testFilePath, testCaseId, testDocumentId, undefined, undefined, {
+        worthyImagePages: new Set(pageNumbers),
+        // The document has 20 pages.
+        pages: Array.from({ length: 20 }, (_, i) => ({ pageNumber: i + 1, text, textDensity: text.length })),
+      });
+
+      expect(result.exhibits.map(e => e.pageNumber)).toEqual([1]);
+    });
+
+    it('should keep one copy of a large image that is on most pages of a short document', async () => {
+      const pageNumbers = [1, 2, 3, 4, 5, 6];
+      mockPdfParser.extractImagesForPages = jest.fn().mockResolvedValue(pageNumbers.map(pageNumber => (
+        { pageNumber, imageIndex: 0, buffer: largeBuffer('letterhead'), width: 1700, height: 300 }
+      )));
+      mockOcrEngine.recognizeImage.mockResolvedValue({ text: 'letterhead', confidence: 95 });
+
+      const result = await extractor.extractExhibits(testFilePath, testCaseId, testDocumentId, undefined, undefined, {
+        worthyImagePages: new Set(pageNumbers),
+        pages: pageNumbers.map(pageNumber => ({ pageNumber, text: '', textDensity: 0 })),
+      });
+
+      expect(result.exhibits.map(e => e.pageNumber)).toEqual([1]);
+    });
+
     it('should write the text of a page once when the page has several images', async () => {
       const images = ['a', 'b', 'c'].map((c, imageIndex) => ({ pageNumber: 4, imageIndex, buffer: largeBuffer(c), width: 800, height: 600 }));
       mockPdfParser.extractImagesForPages = jest.fn().mockResolvedValue(images);
