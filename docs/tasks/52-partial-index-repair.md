@@ -1,7 +1,8 @@
 # Partial-index repair: the list, tested one by one
 
 **Status:** 13 defects fixed · 24 of 25 original documents cleared · 2 open · the two faults of 2026-12-24 are
-fixed and deployed · cut OCR answers: fixed and deployed · 103 older pages repaired once, 10 of them still wrong
+fixed and deployed · cut OCR answers: fixed and deployed · 103 older pages repaired, and the last 10 of them on
+2026-12-25 · about 40 pages with a bad text layer are not repaired
 **Dates:** 2026-09-15 (survey and repair) · 2026-09-16 (OCR truth-telling)
 
 Documents are identified by the first 8 characters of their UUID and a page
@@ -353,11 +354,33 @@ were better than the old ones against a fresh reading, or held clearly more word
   numbers. Pages with line numbers went from 1 to 13.
 - One page has much more text now, but the fresh reading failed, so nothing confirms the new text.
 
-**Still open after the repair:**
+**The 10 pages that stayed wrong (fixed and repaired on 2026-12-25, commit `64c11c01`):**
 
-- 5 pages have a text layer that does not match the page, for example because of the font coding. A repair with
-  `forceOcr` reads them by OCR, but the index gets the text layer again: `keepOcrText` in `structure-producer.ts` compares
-  only the length of the OCR text and of the blocks, and here both are about the same. With `forceOcr` the OCR text must
-  win. On these pages `PageCache` now holds the OCR text and the index rows hold the text layer.
-- 5 scanned pages still miss much text. 2 of them hold several pictures: the repair reads one picture and does not draw
-  the page when that picture gives enough text. The other 3 are one full-page picture, and the cause is not known.
+- 5 pages have a text layer that does not match the page: a broken font, or no spaces between the words. The structure
+  step compared only the length of the OCR text and of the blocks. It now compares the words too. The chunks of the text
+  layer stay as they are, and the OCR text gets its own chunks (`block_type` = `page_ocr`), numbered after all others.
+  `page-text.ts` reads them as a separate text, so a quote over a page end still matches.
+- 5 scanned pages missed much text. OCR read one picture of the page, or a drawing with more contrast, and looped or
+  skipped lines. The plain drawing of the page reads well. The repair now always reads it too, and `page-reading.ts`
+  keeps the better text. The ingest does so when a page has more pictures or the text is only a part.
+
+| Check | Result |
+|---|---|
+| Pages that kept the new text | 10 of 10 |
+| Words of a second OCR model found in the index, 9 pages | before 0.00 to 0.57, after 0.93 to 1.00 |
+| The tenth page | the second model looped, so it proves little; different words 103 before, 181 after |
+| Rows on all other pages | 0 removed, 0 changed, 0 added |
+| Documents and keyword index | 99 `INDEXED`, all 46,570 chunks in the keyword index |
+
+**Still open:**
+
+- About 40 more live OCR pages seem to have a bad text layer (known English words under 20 %). In a trial of an earlier
+  version of the rule, normal use changed 9 of 418 pages. The others need a repair with `forceOcr`. Look at them first:
+  lists of names and codes look the same.
+- On a page with a bad text layer, search can find both texts. A number that OCR misread can match a quote with that
+  wrong number.
+- A page repair numbers its chunks from 0. In 18 of 99 documents some chunk numbers are there twice, and then
+  `page-text.ts` joins no two chunks of that document. A quote over a page end is `missing-text` there, not `exact`. This is older than the fix
+  above. The repair must give numbers that fit, and the 18 documents need new numbers.
+- A cut table of numbers can lose to a whole reading with up to 10 % fewer numbers.
+- After a stopped ingest, a page read from `PageCache` can miss the mark for a bad text layer.
