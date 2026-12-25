@@ -1,7 +1,7 @@
 # Partial-index repair: the list, tested one by one
 
 **Status:** 13 defects fixed · 24 of 25 original documents cleared · 2 open · the two faults of 2026-12-24 are
-fixed and deployed · cut OCR answers: fixed in code, not deployed; about 100 older pages to repair
+fixed and deployed · cut OCR answers: fixed and deployed · 103 older pages repaired once, 10 of them still wrong
 **Dates:** 2026-09-15 (survey and repair) · 2026-09-16 (OCR truth-telling)
 
 Documents are identified by the first 8 characters of their UUID and a page
@@ -301,7 +301,7 @@ embedding did not fail: the pages had no text. Causes:
 Result on the server: 20 of the 26 pages have rows. Three are photos and three are blank or almost blank. No other row
 changed.
 
-**Fixed in code (2026-12-24): the app took a cut OCR answer as a full one.** Ollama 0.34.0 and 0.34.1 can stop in the
+**Fixed and deployed (2026-12-24): the app took a cut OCR answer as a full one.** Ollama 0.34.0 and 0.34.1 can stop in the
 middle of a page and still answer 200, with `done: false`, no `done_reason` and only the first part of the text. The same
 image is cut at the same place each time, so the same request again does not help.
 
@@ -337,3 +337,27 @@ not cover text read from exhibit images as such, or pages with a text layer.
 
 Two repaired pages of the largest volume have about a quarter fewer different words than a direct reading. The cause is
 not known.
+
+**Repair of the 103 pages (2026-12-24).** Each page kept its old rows in a backup. The new rows stayed only when they
+were better than the old ones against a fresh reading, or held clearly more words at about the same score:
+
+| Result | Pages |
+|---|---|
+| New text kept | 84 |
+| Same text came back | 13 |
+| Old text put back | 6 |
+
+- On the pages with new text, the median match with a fresh reading went from 49 % to 77 %. Over all pages, those under
+  60 % went from 73 to 32. The fresh reading makes mistakes too, so a low score does not prove a bad page.
+- No row outside the 103 pages changed. The 6 restored pages have identical rows and vectors. No page lost its line
+  numbers. Pages with line numbers went from 1 to 13.
+- One page has much more text now, but the fresh reading failed, so nothing confirms the new text.
+
+**Still open after the repair:**
+
+- 5 pages have a text layer that does not match the page, for example because of the font coding. A repair with
+  `forceOcr` reads them by OCR, but the index gets the text layer again: `keepOcrText` in `structure-producer.ts` compares
+  only the length of the OCR text and of the blocks, and here both are about the same. With `forceOcr` the OCR text must
+  win. On these pages `PageCache` now holds the OCR text and the index rows hold the text layer.
+- 5 scanned pages still miss much text. 2 of them hold several pictures: the repair reads one picture and does not draw
+  the page when that picture gives enough text. The other 3 are one full-page picture, and the cause is not known.
