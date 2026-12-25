@@ -485,11 +485,29 @@ export async function POST(
         });
       }
 
+      const vectorStore = new VectorStore({
+        dbPath: lancedbPath(),
+        tableName: process.env.LANCEDB_TABLE || 'chunks',
+      });
+      await vectorStore.initialize();
+
+      // This run read no text on these pages, they are not blank, and the index
+      // already has text for them. The reading failed, so the old text stays.
+      const unread = emptyPages.filter((n) => !blankVerifiedPages.has(n)
+        && !exhibitChunks.some((c) => c.metadata.pageNumber === n));
+      const keptOldPages = new Set(unread.length > 0
+        ? await vectorStore.chunkPages({ documentId: id, pages: unread })
+        : []);
+      if (keptOldPages.size > 0) {
+        logger.warn(`No text read on pages [${[...keptOldPages].join(', ')}] — keeping their old rows`);
+      }
+
       // --- Update PageCache for processed pages ---
       // source='empty' is reserved for ink-verified blanks; an OCR-empty page
       // that failed the ink check (or never got a faithful render) stays a
       // gap ('extract' with empty text) so it keeps drawing attention.
       for (const page of targetPages) {
+        if (keptOldPages.has(page.pageNumber)) continue;
         const isEmpty = blankVerifiedPages.has(page.pageNumber);
         // Genuinely image-only: ink on the page AND OCR truly returned
         // nothing. Deliberately reads the set AFTER the ocrRejectedPages
@@ -603,12 +621,6 @@ export async function POST(
       }
 
       // --- Delete old chunks for these pages, then insert new ones ---
-      const vectorStore = new VectorStore({
-        dbPath: lancedbPath(),
-        tableName: process.env.LANCEDB_TABLE || 'chunks',
-      });
-      await vectorStore.initialize();
-
       // Chunking produced nothing from pages that DO have text. Deleting the
       // existing vectors here and reporting success was the worst of both:
       // the repair destroyed whatever coverage the pages had, then told the
@@ -627,10 +639,11 @@ export async function POST(
       }
 
       await publishProgress(id, 'vector-indexing', `Reindexing ${embeddedChunks.length} vectors...`, 90, pages);
-      logger.info(`Clearing old vectors for pages [${pages.join(', ')}]`);
+      const pagesToClear = pages.filter((p) => !keptOldPages.has(p));
+      logger.info(`Clearing old vectors for pages [${pagesToClear.join(', ')}]`);
       const newExhibitPages = new Set(exhibitChunks.map((c) => c.metadata.pageNumber));
-      await vectorStore.deleteByPages(id, pages, {
-        pages: pages.filter((p) => !newExhibitPages.has(p)),
+      await vectorStore.deleteByPages(id, pagesToClear, {
+        pages: pagesToClear.filter((p) => !newExhibitPages.has(p)),
         pathEndings: unreadImages,
       });
 
@@ -681,6 +694,8 @@ export async function POST(
         ocrPages: ocrPageCount,
         exhibitCount,
         emptyPages,
+        // Subset of emptyPages whose old rows were kept.
+        keptOldPages: [...keptOldPages],
         // Subset of emptyPages that carry ink AND whose OCR genuinely
         // returned nothing: image-only pages.
         inkedNoTextPages: [...inkedNoTextPages].filter((n) => !ocrRejectedPages.has(n)),

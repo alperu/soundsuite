@@ -116,6 +116,33 @@ describe('cut OCR answers', () => {
     expect((await cached.recognizeImage(image)).text).toBe(FULL);
   });
 
+  it.each([['empty', ''], ['very short', 'Page 3']])('a finished backup that is %s does not replace a longer cut text', async (_n, short) => {
+    route([cut(PART), finished(short)]);
+    const r = await engine().recognizeImage(image);
+    expect(r).toMatchObject({ text: PART, truncated: true });
+  });
+
+  it('an empty finished backup does not turn a cut answer into a blank page', async () => {
+    route([cut(LOOP_TEXT.slice(0, 300)), finished('')]);
+    const r = await engine().recognizeImage(image);
+    expect(r.text !== '' || r.rejected).toBe(true);
+  });
+
+  it('a loop backup that reached the length limit is kept over a very short finished one', async () => {
+    const loopAtTheEnd = answer({ response: `${FULL}\n${LOOP_TEXT}`, done: true, done_reason: 'length' });
+    route([LOOP_500, loopAtTheEnd, finished('Page 3')]);
+    const r = await engine().recognizeImage(image);
+    expect(r.text.length).toBeGreaterThan(400);
+    expect(r.truncated).toBe(true);
+  });
+
+  it('keeps the cut text when a backup request fails, without starting again', async () => {
+    route([cut(PART), { ok: false, status: 503, text: async () => 'server busy' }]);
+    const r = await engine().recognizeImage(image);
+    expect(r).toMatchObject({ text: PART, truncated: true });
+    expect(bodies).toHaveLength(2);
+  });
+
   it('a finished answer needs one request', async () => {
     route([finished(FULL)]);
     expect((await engine().recognizeImage(image)).text).toBe(FULL);

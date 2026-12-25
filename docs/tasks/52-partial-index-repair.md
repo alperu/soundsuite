@@ -309,7 +309,14 @@ image is cut at the same place each time, so the same request again does not hel
   cut pages, 95 % and 80 % read both in full. 60 % was cut on both, and `repeat_penalty` 1.3 on one.
 - If every try is cut, the longest part is kept and marked `truncated`. A cut table is never kept. The OCR cache does not
   keep a cut page. An answer with `done_reason: length` is marked too.
-- Test: `ollama-ocr-cut-answer.test.ts`. Seven of its ten tests fail on the old code.
+- A finished backup that holds less text than the cut answer is not accepted. If a backup request fails, the cut text is
+  kept.
+- The page repair keeps the old rows and the cached text of a page when the new reading gives no text and the page is not
+  blank. Before, it deleted them and reported success.
+- Tests: `ollama-ocr-cut-answer.test.ts` and `repair-transcript-lines.test.ts`.
+- Still open in the page repair: it deletes the old rows before it inserts the new ones, so a failed insert loses them. It
+  does not compare the new text with the old. It has no lock against two calls on one document. With `forceOcr` it can
+  drop the text of the second image on an exhibit page.
 - The three OCR servers now run Ollama 0.40.25, which reads both pages to the end. The old containers are kept, stopped,
   as `ss-ocr-before-0.40.25`. The first model load in a new container takes 70 to 80 s.
 

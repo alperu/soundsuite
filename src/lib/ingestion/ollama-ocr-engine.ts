@@ -494,10 +494,12 @@ export class OllamaOCREngine implements ITaskOCREngine {
   /**
    * The model looped on this page, or stopped early (then `cutText` is what it
    * returned). Try each backup once; accept the first finished output that
-   * passes the quality gate. If none does, return the longest usable cut text,
-   * marked `truncated`. If there is none, return a REJECTED result (no text) — the same outcome as any other
-   * quality-gate rejection — rather than throwing: one looping page used to
-   * fail its whole document. A non-loop host error still throws.
+   * passes the quality gate and is not shorter than the text already in hand.
+   * If none does, return the longest usable cut text, marked `truncated`. If
+   * there is none, return a REJECTED result (no text) — the same outcome as any
+   * other quality-gate rejection — rather than throwing: one looping page used
+   * to fail its whole document. A non-loop host error throws only when there is
+   * no usable text to return.
    * Runs inside recognizeTask's try, so the lease is still released.
    */
   private async recover(
@@ -514,36 +516,48 @@ export class OllamaOCREngine implements ITaskOCREngine {
     let wasCut = cutText !== undefined;
     let longestCut = cutText?.length ?? 0;
     let kept = cutText ? usableCutText(cutText, task) : '';
+    // A finished answer can also hold less than a cut one: repeat_penalty 1.3
+    // cut a normal page to 9 characters, and the gate accepts empty text.
+    const losesText = (text: string) => text.length < kept.length * 0.9 || (!text && longestCut > 0);
     for (const b of backups) {
       const image = b.scale ? await downscale(imageBuffer, b.scale) : imageBuffer;
       if (!image) continue;
       tried.push(b.name);
       const startTime = Date.now();
-      const response = await fetch(`${host}/api/generate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(this.timeoutMs),
-        body: JSON.stringify({
-          model: this.model,
-          prompt,
-          images: [image.toString('base64')],
-          stream: false,
-          options: {
-            temperature: 0,
-            num_predict: this.caps.numPredictByTask?.[task] ?? this.caps.numPredict,
-            ...(b.options ?? {}),
-          },
-        }),
-      });
-      if (!response.ok) {
-        const errorText = await response.text();
-        if (LOOP_ERROR_RE.test(errorText)) {
-          logger.info('OCR loop backup looped too', { backup: b.name, durationMs: Date.now() - startTime });
-          continue;
+      let result: { response?: string; done?: boolean; done_reason?: string };
+      try {
+        const response = await fetch(`${host}/api/generate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(this.timeoutMs),
+          body: JSON.stringify({
+            model: this.model,
+            prompt,
+            images: [image.toString('base64')],
+            stream: false,
+            options: {
+              temperature: 0,
+              num_predict: this.caps.numPredictByTask?.[task] ?? this.caps.numPredict,
+              ...(b.options ?? {}),
+            },
+          }),
+        });
+        if (!response.ok) {
+          const errorText = await response.text();
+          if (LOOP_ERROR_RE.test(errorText)) {
+            logger.info('OCR loop backup looped too', { backup: b.name, durationMs: Date.now() - startTime });
+            continue;
+          }
+          throw new Error(`Ollama returned ${response.status}: ${errorText}`);
         }
-        throw new Error(`Ollama returned ${response.status}: ${errorText}`);
+        result = await response.json();
+      } catch (error) {
+        if (!kept) throw error;
+        logger.warn('OCR backup request failed — keeping the cut text', {
+          backup: b.name, keptChars: kept.length, errorMessage: error instanceof Error ? error.message : String(error),
+        });
+        break;
       }
-      const result = await response.json();
       const text = (result.response || '').trim();
       if (cutReason(result)) {
         wasCut = true;
@@ -554,6 +568,10 @@ export class OllamaOCREngine implements ITaskOCREngine {
         continue;
       }
       const quality = assessOcrOutput(text, { task });
+      if (losesText(quality.ok ? text : (quality.salvagedText ?? ''))) {
+        logger.info('OCR backup gave less text than the cut answer', { backup: b.name, textLength: text.length, keptChars: kept.length });
+        continue;
+      }
       if (quality.ok) {
         logger.info('OCR backup succeeded', { backup: b.name, task, textLength: text.length, durationMs: Date.now() - startTime });
         return { text, confidence: text.length > 0 ? 1.0 : 0 };

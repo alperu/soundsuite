@@ -162,6 +162,26 @@ describe("page repair of a Reporter's Record", () => {
     expect((await rows()).map(r => r.text).join()).toContain('returned the garage key');
   });
 
+  it('keeps the old rows of a page when this reading gives no text', async () => {
+    setDocument("Reporter's Record", "Reporter's Record");
+    mockCandidate.mockResolvedValue({ buffer: Buffer.from('picture'), imageIndex: 0 });
+    mockOcr.mockResolvedValue({ text: SCAN, confidence: 90 });
+    await repair([1, 2]);
+    const before = (await rows()).map(r => [r.id, r.page_number]);
+    expect(before.some(([, p]) => p === 2)).toBe(true);
+    mockPrisma.pageCache.upsert.mockClear();
+    mockOcr.mockResolvedValue({ text: '', confidence: 0, rejected: true, rejectionReasons: ['repetition-loop'] });
+
+    await repair([2]);
+    expect((await rows()).map(r => [r.id, r.page_number])).toEqual(before);
+    expect(mockPrisma.pageCache.upsert).not.toHaveBeenCalled();
+
+    // Page 1 is read again in the same call. Page 2 still keeps its rows.
+    await repair([1, 2]);
+    expect((await rows()).filter(r => r.page_number === 2).map(r => r.id)).toEqual(before.filter(([, p]) => p === 2).map(([i]) => i));
+    expect((await rows()).length).toBe(before.length);
+  });
+
   it('keeps the longer text when the drawing of the page gives less', async () => {
     setDocument("Reporter's Record", "Reporter's Record");
     mockCandidate.mockResolvedValue({ buffer: Buffer.from('picture'), imageIndex: 0 });
