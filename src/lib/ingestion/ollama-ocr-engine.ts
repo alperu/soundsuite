@@ -498,8 +498,8 @@ export class OllamaOCREngine implements ITaskOCREngine {
    * If none does, return the longest usable cut text, marked `truncated`. If
    * there is none, return a REJECTED result (no text) — the same outcome as any
    * other quality-gate rejection — rather than throwing: one looping page used
-   * to fail its whole document. A non-loop host error throws only when there is
-   * no usable text to return.
+   * to fail its whole document. A non-loop host error throws only when no answer
+   * was cut.
    * Runs inside recognizeTask's try, so the lease is still released.
    */
   private async recover(
@@ -513,12 +513,14 @@ export class OllamaOCREngine implements ITaskOCREngine {
       ? (this.caps.taskPrompts?.[task] ?? this.caps.fixedTaskPrompt ?? 'OCR:')
       : OCR_PROMPT;
     const tried: string[] = [];
-    let wasCut = cutText !== undefined;
+    let cutBy: CutReason | null = cutText === undefined ? null : 'stopped-early';
     let longestCut = cutText?.length ?? 0;
     let kept = cutText ? usableCutText(cutText, task) : '';
+    let keptWhole = kept === cutText;
     // A finished answer can also hold less than a cut one: repeat_penalty 1.3
-    // cut a normal page to 9 characters, and the gate accepts empty text.
-    const losesText = (text: string) => text.length < kept.length * 0.9 || (!text && longestCut > 0);
+    // cut a normal page to 9 characters, and the gate accepts empty text. A
+    // salvaged prefix can still hold some repeats, so it counts for less.
+    const losesText = (text: string) => text.length < kept.length * (keptWhole ? 0.9 : 0.5) || (!text && longestCut > 0);
     for (const b of backups) {
       const image = b.scale ? await downscale(imageBuffer, b.scale) : imageBuffer;
       if (!image) continue;
@@ -552,18 +554,22 @@ export class OllamaOCREngine implements ITaskOCREngine {
         }
         result = await response.json();
       } catch (error) {
-        if (!kept) throw error;
+        if (!cutBy) throw error;
         logger.warn('OCR backup request failed — keeping the cut text', {
           backup: b.name, keptChars: kept.length, errorMessage: error instanceof Error ? error.message : String(error),
         });
         break;
       }
       const text = (result.response || '').trim();
-      if (cutReason(result)) {
-        wasCut = true;
+      const cut = cutReason(result);
+      if (cut) {
+        if (cutBy !== 'stopped-early') cutBy = cut;
         longestCut = Math.max(longestCut, text.length);
         const usable = usableCutText(text, task);
-        if (usable.length > kept.length) kept = usable;
+        if (usable.length > kept.length) {
+          kept = usable;
+          keptWhole = usable === text;
+        }
         logger.info('OCR backup was cut too', { backup: b.name, textLength: text.length, durationMs: Date.now() - startTime });
         continue;
       }
@@ -582,9 +588,10 @@ export class OllamaOCREngine implements ITaskOCREngine {
       }
       logger.info('OCR loop backup output failed the quality gate', { backup: b.name, reasons: quality.reasons });
     }
-    if (wasCut) {
+    // Loops that ran to the length limit and left nothing usable are loops.
+    if (cutBy && (kept || cutBy === 'stopped-early')) {
       logger.warn('OCR backups exhausted — the page text is cut', { model: this.model, task, tried, keptChars: kept.length });
-      return cutResult(kept, 'stopped-early', longestCut);
+      return cutResult(kept, cutBy, longestCut);
     }
     logger.warn('OCR loop backups exhausted — page has no OCR text', { model: this.model, task, tried });
     return { text: '', confidence: 0, rejected: true, rejectionReasons: ['repetition-loop'], rejectedTextLength: 0 };

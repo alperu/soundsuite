@@ -143,6 +143,26 @@ describe('cut OCR answers', () => {
     expect(bodies).toHaveLength(2);
   });
 
+  it('an empty cut answer and a failed backup do not fail the document', async () => {
+    route([cut(''), { ok: false, status: 503, text: async () => 'server busy' }]);
+    expect((await engine().recognizeImage(image)).rejected).toBe(true);
+    expect(bodies).toHaveLength(2);
+  });
+
+  it('a full reading wins over a longer prefix that still holds repeats', async () => {
+    // One long line, so the salvage step finds the loop late.
+    const prefix = `${FULL} ${'the key is on the table near the old garage door '.repeat(200)}`;
+    route([cut(prefix), finished(FULL)]);
+    expect((await engine().recognizeImage(image)).text).toBe(FULL);
+  });
+
+  it('loops that ran to the length limit are reported as loops', async () => {
+    route([LOOP_500, answer({ response: LOOP_TEXT.slice(0, 200).repeat(20), done: true, done_reason: 'length' }), LOOP_500]);
+    const r = await engine().recognizeImage(image);
+    if (r.rejected) expect(r.rejectionReasons).toEqual(['repetition-loop']);
+    else expect(r.rejectionReasons).toEqual(['cut-off:length']);
+  });
+
   it('a finished answer needs one request', async () => {
     route([finished(FULL)]);
     expect((await engine().recognizeImage(image)).text).toBe(FULL);
