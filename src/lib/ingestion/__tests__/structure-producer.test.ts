@@ -1,6 +1,6 @@
 import { produceStructuredPages } from '../structure-producer';
 import { StructuredChunker } from '../structured-chunker';
-import type { DocparsePageResult } from '../docparse-types';
+import type { DocparseBlock, DocparsePageResult } from '../docparse-types';
 import type { ITaskOCREngine, OcrTask, OCRResult } from '../ocr-engine';
 import type { PageText } from '../pdf-parser';
 
@@ -203,6 +203,128 @@ describe('produceStructuredPages', () => {
       const { counters, text } = await run(p, [SCAN], ledger);
       for (const line of ledger.split('\n')) expect(text).toContain(line);
       expect(counters.ocrTextKeptPages).toBeUndefined();
+    });
+
+    describe('when the text layer holds other words than the page (task 52)', () => {
+      const PAGE_TEXT = `${OCR_TEXT}\nThe landlord wrote about two spare doors, one broken window and three unpaid bills for the upper floor.`;
+      // Letters moved by a broken font: the same length, no word in common.
+      const garble = (s: string) => s.replace(/[a-z]/gi, c => String.fromCharCode((c.toLowerCase().charCodeAt(0) - 97 + 13) % 26 + 97));
+      const layer = { ...STAMP, text: garble(PAGE_TEXT) };
+
+      it('indexes the OCR text of a page with an unreadable text layer', async () => {
+        const p = { ...page(1, PAGE_TEXT.length, PAGE_TEXT), textFromOcr: true, textLayerSuspect: true };
+        const { counters, text } = await run(p, [layer, { ...FOOTER, text: garble('Copy page number') }, SCAN], '');
+        expect(count(text, PHRASE)).toBe(1);
+        expect(counters.ocrTextKeptPages).toBe(1);
+      });
+
+      it('does the same when nobody said the layer is bad, as after a resume', async () => {
+        const p = { ...page(1, PAGE_TEXT.length, PAGE_TEXT), textFromOcr: true };
+        const { text } = await run(p, [layer, SCAN], '');
+        expect(count(text, PHRASE)).toBe(1);
+      });
+
+      it('never deletes a good text layer because of a forced repair', async () => {
+        // OCR misreads one amount and also reads the ledger in the picture.
+        const prose = `${PAGE_TEXT} The deposit was 7351 dollars.`;
+        const ledger = Array.from({ length: 40 }, (_, i) => `${1000 + i * 7} 01/02/2030 ${i}45.10`).join('\n');
+        const ocr = `${prose.replace('7351', '7361')}\n${ledger}`;
+        const p = { ...page(1, ocr.length, ocr), textFromOcr: true, textLayerSuspect: true };
+        const { text } = await run(p, [{ ...STAMP, text: prose }, SCAN], ledger);
+        expect(text).toContain('7351');
+      });
+
+      it('keeps a good text layer when OCR gives other words', async () => {
+        const ocr = 'Seven green boats crossed that quiet lake before sunrise while eleven tired rowers sang slow songs about winter, bread, salt and distant mountains.'.repeat(4);
+        const p = { ...page(1, ocr.length, ocr), textFromOcr: true, textLayerSuspect: true };
+        const { text } = await run(p, [{ ...STAMP, text: PAGE_TEXT }, SCAN], '');
+        expect(count(text, PHRASE)).toBe(1);
+      });
+
+      it('reads a page where only one of two fonts is broken', async () => {
+        const good = 'This second part has a good font and names the plumber, the painter, the roofer, the gardener and all their unpaid work in full detail, with dates, prices, tools and materials.';
+        const ocr = `${PAGE_TEXT}\n${good}`;
+        const p = { ...page(1, ocr.length, ocr), textFromOcr: true, textLayerSuspect: true };
+        const { text } = await run(p, [layer, { ...STAMP, text: good, order: 1 }, SCAN], '');
+        expect(count(text, PHRASE)).toBe(1);
+        expect(text).toContain('the plumber');
+      });
+
+      it('indexes the OCR text when the text layer has no spaces between the words', async () => {
+        const p = { ...page(1, PAGE_TEXT.length, PAGE_TEXT), textFromOcr: true, textLayerSuspect: true };
+        const { text } = await run(p, [{ ...STAMP, text: PAGE_TEXT.split('\n').map(l => l.replace(/[^a-z]/gi, '')).join('\n') }, SCAN], '');
+        expect(count(text, PHRASE)).toBe(1);
+      });
+
+      it.each([
+        ['a short cover page', 'EXHIBIT 12 Lease Agreement between landlord and tenant for the garage'],
+        ['another alphabet', 'Арендатор вернул ключ от гаража в пятницу утром. Хозяин закрыл дверь и ушёл домой.'],
+      ])('indexes the OCR text of %s', async (_n, ocr) => {
+        const p = { ...page(1, ocr.length, ocr), textFromOcr: true, textLayerSuspect: true };
+        const { text } = await run(p, [{ ...STAMP, text: 'Qzvk xrwp bnmt ghjk lpqw zxcv trds mnbv kjhg wqrt plmk' }, SCAN], '');
+        expect(text).toContain(ocr.slice(0, 40));
+      });
+
+      it('never removes a name, a code, a citation or a stamp that OCR misread or skipped', async () => {
+        const kept = ['Hesper Vandry, Torvin Keldale, Quillon Marsk, Ysolde Brint, Dorrin Falk, Mirelle Oost', '000088',
+          'must pay $45 within 14 days, see 3 RR 45:12 and 2 CR 88', 'Договор Acme Holdings подписан утром', 'QX-7741 ZB-1190 KL-3307'];
+        const ocr = `${PAGE_TEXT}\nmust pay $46 within 11 days, see 3 RR 46:12 and 2 CR 86 Acme Holdings 000038`;
+        const p = { ...page(1, ocr.length, ocr), textFromOcr: true, textLayerSuspect: true };
+        const { text } = await run(p, [layer, ...kept.map((t, i) => ({ ...STAMP, text: t, order: i + 1 })), SCAN], '');
+        for (const t of [PHRASE, ...kept]) expect(text).toContain(t);
+      });
+
+      it('keeps every block in its place and adds the OCR text after them', async () => {
+        const last = 'The clerk noted that the landlord';
+        const amount = 'The rent was $1,250 a month, see 3 RR 45:12';
+        const ocr = `${PAGE_TEXT}\nThe rent was $1.250 a month, see 3 RR 45.12\n${last}`;
+        const p = { ...page(1, ocr.length, ocr), textFromOcr: true, textLayerSuspect: true };
+        await run(p, [layer, { ...STAMP, text: amount, order: 1 }, { ...STAMP, text: last, order: 2 }, SCAN], '');
+        const texts = p.blocks!.filter(b => b.type === 'paragraph').map(b => b.text);
+        expect(texts).toEqual([layer.text, amount, last, ocr]);
+        // The chunks of the text layer are the same as without the OCR text.
+        const chunk = (blocks: DocparseBlock[]) => new StructuredChunker({} as never)
+          .chunkPages([{ ...p, blocks }], 'd', 'c').then(c => c.map(x => [x.text, x.metadata.blockType, x.metadata.blockOrders]));
+        const all = await chunk(p.blocks!);
+        const before = await chunk(p.blocks!.filter(b => !b.ocrCopy));
+        expect(all.slice(0, before.length)).toEqual(before);
+        expect(all.slice(before.length).map(c => c[1])).toEqual(['page_ocr']);
+        // The numbers of the next page do not move, or the quote check joins no pages.
+        const next = { ...page(2, 40, 'The next page.'), blocks: [{ ...STAMP, text: 'The next page.' }] };
+        const two = await new StructuredChunker({} as never).chunkPages([p, next], 'd', 'c');
+        expect(two.map(c => [c.metadata.chunkIndex, c.metadata.pageNumber, c.metadata.blockType === 'page_ocr'])).toEqual([
+          ...before.map((_, i) => [i, 1, false]), [before.length, 2, false], [before.length + 1, 1, true],
+        ]);
+      });
+
+      it('keeps a two-digit page stamp when a date in the OCR text has the same number', async () => {
+        const ocr = `${PAGE_TEXT}\nSigned on May 12, 2030`;
+        const p = { ...page(1, ocr.length, ocr), textFromOcr: true };
+        const { text } = await run(p, [{ ...STAMP, text: '12' }, SCAN], '');
+        expect(text).toMatch(/^12$/m);
+      });
+
+      it('indexes the OCR text when half of the text layer has no letters', async () => {
+        const good = 'This second part names the plumber, the painter, the roofer, the gardener and all their unpaid work in full detail.';
+        const ocr = `${PAGE_TEXT}\n${good}`;
+        const p = { ...page(1, ocr.length, ocr), textFromOcr: true, textLayerSuspect: true };
+        const { text } = await run(p, [{ ...STAMP, text: '\uFFFD\uFFFD\uFFFD '.repeat(80) }, { ...STAMP, text: good, order: 1 }, SCAN], '');
+        expect(count(text, PHRASE)).toBe(1);
+      });
+
+      it('keeps readable blocks, also when a repair forces OCR', async () => {
+        const p = { ...page(1, PAGE_TEXT.length, PAGE_TEXT), textFromOcr: true, textLayerSuspect: true };
+        const { counters } = await run(p, [{ ...STAMP, text: PAGE_TEXT }, SCAN], '');
+        expect(p.blocks!.map(b => b.type)).toEqual(['paragraph', 'figure']);
+        expect(p.blocks![0].bbox).toEqual(STAMP.bbox);
+        expect(counters.ocrTextKeptPages).toBeUndefined();
+      });
+
+      it('keeps the blocks when OCR read only a few words', async () => {
+        const p = { ...page(1, 60, 'Stamp 4'), textFromOcr: true, textLayerSuspect: true };
+        const { counters } = await run(p, [{ ...STAMP, text: PAGE_TEXT }, SCAN], '');
+        expect(counters.ocrTextKeptPages).toBeUndefined();
+      });
     });
 
     it('never touches a page whose text is not from OCR', async () => {

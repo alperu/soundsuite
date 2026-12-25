@@ -41,7 +41,7 @@ export interface StructureCounters {
   /** Figure blocks OCR'd via the 'ocr' task (task #11). */
   figuresOcrAttempted: number;
   figuresOcrAccepted: number;
-  /** Pages that kept their OCR text because the blocks held much less (task 95).
+  /** Pages that kept their OCR text because the blocks held much less or other words (tasks 52, 95).
    * Absent when there are none. */
   ocrTextKeptPages?: number;
 }
@@ -78,32 +78,66 @@ export interface ProduceOptions {
  * sample of 1,117 OCR pages the share is under 0.3 or over 0.6 for all but 7.
  */
 const MIN_BLOCK_TEXT_SHARE = 0.5;
-
+/**
+ * Blocks that hold less than this share of the OCR words are another text, for
+ * example from a broken font. On 419 live OCR pages the share is 0.6 or more for
+ * most, and 0.03 to 0.04 on the pages with a broken font.
+ */
+const MIN_SHARED_WORDS = 0.25;
 const FURNITURE = new Set<DocparseBlock['type']>(['page_header', 'page_footer', 'page_number', 'seal', 'signature']);
 const words = (s: string): string[] => s.toLowerCase().match(/[a-z0-9]{3,}/g) ?? [];
+/** Every word and number, in any alphabet. */
+const allWords = (s: string): string[] => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+const shareIn = (from: string[], set: Set<string>) => from.filter(w => set.has(w)).length / (from.length || 1);
 
 /**
  * Page OCR can read a scan whose text layer holds only a stamp. When the blocks
  * hold much less text than the OCR did, returns the OCR text as one block, plus
- * the blocks that are not a copy of it. Returns null when the blocks are fine.
+ * the blocks that are not a copy of it. The same when the blocks hold other words
+ * than the OCR text, for example from a broken font: then all blocks stay, and the
+ * OCR text comes with them as a second reading. `suspectLayer`: the caller read the
+ * page by OCR because the text layer may be bad, so a bad part of it is enough.
+ * Returns null when the blocks are fine.
  */
-function keepOcrText(ocrText: string, blocks: DocparseBlock[]): DocparseBlock[] | null {
+function keepOcrText(ocrText: string, blocks: DocparseBlock[], suspectLayer = false): DocparseBlock[] | null {
   // What the chunker indexes: these blocks, or all blocks when there are none
   // (its page fallback).
   const searchable = blocks.filter(b => b.text.trim()
     && !FURNITURE.has(b.type) && (b.type !== 'figure' || figureTextEmbeddable(b.text)));
-  const length = (searchable.length > 0 ? searchable : blocks).reduce((sum, b) => sum + b.text.trim().length, 0);
-  if (length >= ocrText.trim().length * MIN_BLOCK_TEXT_SHARE) return null;
+  const indexed = searchable.length > 0 ? searchable : blocks;
+  const length = indexed.reduce((sum, b) => sum + b.text.trim().length, 0);
+  const muchLess = length < ocrText.trim().length * MIN_BLOCK_TEXT_SHARE;
 
   const ocrWords = new Set(words(ocrText));
+  const blockWords = new Set(indexed.flatMap(b => words(b.text)));
+  // A short or poor OCR text proves nothing about the blocks.
+  const otherText = ocrWords.size >= 10 && ocrWords.size >= blockWords.size / 2
+    && shareIn([...ocrWords], blockWords) < MIN_SHARED_WORDS;
+
+  // Figure text and table html come from OCR, not from the text layer.
+  const ocrAll = new Set(allWords(ocrText));
+  const layer = blocks.filter(b => b.type !== 'figure' && !b.html && b.text.trim());
+  // Characters without a meaning, from a font that has no letter table.
+  const noLetters = (b: DocparseBlock) => (b.text.match(/[\uFFFD\p{Co}]/gu)?.length ?? 0) > b.text.length / 2;
+  const unlike = layer.filter(b => noLetters(b) || shareIn(allWords(b.text), ocrAll) < MIN_SHARED_WORDS && allWords(b.text).length > 0);
+  const size = (list: DocparseBlock[]) => list.reduce((sum, b) => sum + b.text.trim().length, 0);
+  const badLayer = suspectLayer && unlike.length > 0 && ocrAll.size > 0 && size(unlike) >= size(layer) * 0.2
+    && ocrAll.size >= new Set(unlike.flatMap(b => allWords(b.text))).size / 2;
+  if (!muchLess && !otherText && !badLayer) return null;
+
+  const order = Math.max(-1, ...blocks.map(b => b.order)) + 1;
+  const ocrBlock: DocparseBlock = { type: 'paragraph', text: ocrText, bbox: null, order };
+  // Some of the blocks can be right, and names, codes and other languages look the
+  // same as a broken font. So nothing of the text layer goes out or moves.
+  if (!muchLess) return [...blocks, { ...ocrBlock, ocrCopy: true }];
+
   // Only when the OCR text has every word of the block, so no word is lost.
   const isCopy = (b: DocparseBlock) => {
     const w = words(b.text);
     return w.length > 0 && w.every(x => ocrWords.has(x));
   };
-  const order = Math.max(-1, ...blocks.map(b => b.order)) + 1;
   return [
-    { type: 'paragraph', text: ocrText, bbox: null, order },
+    ocrBlock,
     ...blocks.filter(b => FURNITURE.has(b.type) || !isCopy(b)).map(b =>
       // Only the page fallback indexed this text, and the page no longer needs
       // the fallback. Make it a paragraph, so it stays in the index.
@@ -264,9 +298,9 @@ export async function produceStructuredPages(opts: ProduceOptions): Promise<Stru
   // After the figure and table OCR above, so a page they read well keeps its blocks.
   for (const page of bornDigital) {
     if (!page.textFromOcr || !page.blocks) continue;
-    const kept = keepOcrText(page.text, page.blocks);
+    const kept = keepOcrText(page.text, page.blocks, page.textLayerSuspect);
     if (!kept) continue;
-    logger.info(`Page ${page.pageNumber}: kept the OCR text, the blocks held much less`, {
+    logger.info(`Page ${page.pageNumber}: kept the OCR text, the blocks held much less or other words`, {
       pageNumber: page.pageNumber,
       ocrLength: page.text.trim().length,
       blocksBefore: page.blocks.length,

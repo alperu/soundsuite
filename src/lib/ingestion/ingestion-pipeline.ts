@@ -10,6 +10,7 @@
 
 import { PDFParser, PageText } from './pdf-parser';
 import { IOCREngine, OCREngine, CachedOCREngine, OCRResult } from './ocr-engine';
+import { betterReading, readDrawnPage } from './page-reading';
 import { countOutcomes, exhibitImagePages, outcomeOf, type OcrOutcome, type OcrOutcomeCounts } from './ocr-outcome';
 import { ITextChunker, Chunk, SacContext } from './text-chunker';
 import { EmbeddingProvider, EmbeddedChunk } from './embedding-provider';
@@ -971,7 +972,7 @@ export class IngestionPipeline {
           documentId,
           ...ocrOutcomes,
           // Page numbers, reasons and lengths. No text.
-          pagesNotOk: [...pageOutcomes].filter(([, o]) => o.outcome !== 'ok').map(([pageNumber, o]) => ({ pageNumber, ...o })),
+          pagesNotOk: [...pageOutcomes].filter(([, o]) => o.outcome !== 'ok' || o.reasons?.includes('full-page-retry-failed')).map(([pageNumber, o]) => ({ pageNumber, ...o })),
         });
       }
 
@@ -1754,6 +1755,7 @@ export class IngestionPipeline {
             page.textDensity = data.textDensity;
             page.renderFailed = false;
             page.textFromOcr = true;
+            if (glyphPages?.has(pageNum)) page.textLayerSuspect = true;
           }
         }
       }
@@ -1795,6 +1797,8 @@ export class IngestionPipeline {
       buffer: Buffer;
       /** The buffer is an image from the page, not a render of the whole page. */
       fromImage: boolean;
+      /** The page has more pictures than the one in the buffer. */
+      morePictures: boolean;
       originalSizeKB: number;
       optimizedSizeKB: number;
     }
@@ -1833,11 +1837,16 @@ export class IngestionPipeline {
       // Pages whose image the exhibit extractor already tried without a result
       // go straight to the render too: a second call would give the same.
       let sourceBuffer: Buffer | null = null;
+      let morePictures = false;
+      if (isGlyphPage) page.textLayerSuspect = true;
       if (!isGlyphPage && !exhibitImages?.triedWithoutText.has(page.pageNumber)) {
         const hasImages = await this.pdfParser.pageHasImages(filePath, page.pageNumber);
         if (hasImages) {
           const candidate = await this.pdfParser.getOcrCandidateImage(filePath, page.pageNumber);
-          if (candidate) sourceBuffer = candidate.buffer;
+          if (candidate) {
+            sourceBuffer = candidate.buffer;
+            morePictures = candidate.morePictures ?? false;
+          }
         }
       }
       const fromImage = sourceBuffer !== null;
@@ -1869,7 +1878,7 @@ export class IngestionPipeline {
         sizeDelta: `${optimizedSizeKB >= originalSizeKB ? '+' : ''}${optimizedSizeKB - originalSizeKB}KB`,
       });
 
-      preparedPages.push({ page, buffer: preprocessedBuffer, fromImage, originalSizeKB, optimizedSizeKB });
+      preparedPages.push({ page, buffer: preprocessedBuffer, fromImage, morePictures, originalSizeKB, optimizedSizeKB });
 
       // Yield to event loop every 10 pages to prevent blocking
       if (i % 10 === 9) {
@@ -1946,13 +1955,16 @@ export class IngestionPipeline {
           let outcome = outcomeOf(ocrResult, MIN_OCR_TEXT_LENGTH);
 
           // The image gave no text, or a few words only, such as a stamp. The
-          // rest of the page may have more: draw it, once.
-          if (prepared.fromImage && ['empty', 'rejected', 'short'].includes(outcome.outcome)) {
+          // rest of the page may have more: draw it, once. The same when the text is
+          // cut, or when the page has more pictures than this one.
+          if (prepared.fromImage && (['empty', 'rejected', 'short', 'salvaged'].includes(outcome.outcome) || ocrResult.truncated || prepared.morePictures)) {
             const retry = await this.ocrFullPage(filePath, prepared.page.pageNumber, worker);
-            if (retry && (retry.text?.trim().length ?? 0) > (ocrResult.text?.trim().length ?? 0)) {
+            if (retry && betterReading(ocrResult, retry) === retry) {
               ocrResult = retry;
               outcome = outcomeOf(retry, MIN_OCR_TEXT_LENGTH);
               outcome.reasons = [...(outcome.reasons ?? []), 'full-page-retry'];
+            } else if (!retry) {
+              outcome.reasons = [...(outcome.reasons ?? []), 'full-page-retry-failed'];
             }
           }
           outcomes.set(prepared.page.pageNumber, outcome);
@@ -2052,7 +2064,11 @@ export class IngestionPipeline {
     const rendered = await this.renderPageForOcr(filePath, pageNumber);
     if (!rendered) return null;
     try {
-      return await worker.recognizeImage(await preprocessImage(rendered, this.config.preprocessSettings));
+      return await readDrawnPage(
+        rendered,
+        (image) => preprocessImage(image, this.config.preprocessSettings),
+        (image) => worker.recognizeImage(image),
+      );
     } catch (error) {
       this.logger.warn(`Page ${pageNumber}: OCR of the full-page render failed`, {
         error: error instanceof Error ? error.message : String(error),

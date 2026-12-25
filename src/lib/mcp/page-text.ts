@@ -147,6 +147,8 @@ export function buildDocumentText(rows: SearchResult[]): DocumentText {
   const main: SearchResult[] = [];
   /** Figures and footnotes: the text of the page goes on around them. */
   const aside: SearchResult[] = [];
+  /** A second reading of a page by OCR. It is a text of its own, from page to page. */
+  const ocr: SearchResult[] = [];
   const footnotePages = new Set<number>();
   const exhibits = new Map<string, SearchResult[]>();
   for (const row of rows) {
@@ -156,7 +158,7 @@ export function buildDocumentText(rows: SearchResult[]): DocumentText {
       exhibits.set(key, [...(exhibits.get(key) ?? []), row]);
     } else {
       if (blockType === 'footnote') footnotePages.add(Number(pageNumber));
-      (blockType === 'figure' || blockType === 'footnote' ? aside : main).push(row);
+      (blockType === 'page_ocr' ? ocr : blockType === 'figure' || blockType === 'footnote' ? aside : main).push(row);
     }
   }
 
@@ -205,7 +207,7 @@ export function buildDocumentText(rows: SearchResult[]): DocumentText {
       // a page the index leaves out the page header and the page number, two blocks. More
       // than two: other text is missing.
       const first = pieces[from];
-      const skipped = first.orders ? Math.min(...first.orders) - (first.heading ? 1 : 0) : 0;
+      const skipped = first.orders && first.blockType !== 'page_ocr' ? Math.min(...first.orders) - (first.heading ? 1 : 0) : 0;
       const seam = !last || page !== last.page + 1 ? BREAK
         : /^(?:table|page_fallback)$/.test(last.blockType ?? '') || footnotePages.has(last.page) || skipped > 2
           || first.afterGap ? GAP : '\n';
@@ -215,6 +217,7 @@ export function buildDocumentText(rows: SearchResult[]): DocumentText {
   };
 
   addStream(main, aside);
+  addStream(ocr);
   for (const row of aside) {
     const piece = toPiece(row);
     append(piece.page, BREAK, piece.body);

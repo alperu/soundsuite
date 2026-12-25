@@ -79,16 +79,20 @@ const setDocument = (documentType: string, filingType: string | null) => mockPri
   id: 'd', caseId: 'c', filePath: FILE, status: 'INDEXED', documentType, tags: {}, documentSummary: 'A dispute about a key.',
   filing: filingType ? { id: 'f', filingType, volumeNumber: 2 } : null, case: { id: 'c', name: 'Doe v. Roe' },
 });
-const repair = async (pages: number[]) => {
+const repair = async (pages: number[], options: object = {}) => {
   const response = await POST(
-    new NextRequest('http://localhost/x', { method: 'POST', body: JSON.stringify({ pages }) }),
+    new NextRequest('http://localhost/x', { method: 'POST', body: JSON.stringify({ pages, ...options }) }),
     { params: Promise.resolve({ id: 'd' }) },
   );
   expect(response.status).toBe(200);
+  return response.json();
 };
 const rows = async () => (await (await (await connect(mockDbPath)).openTable('chunks')).query().toArray())
   .sort((a, b) => a.page_number - b.page_number || a.chunk_index - b.chunk_index);
 const cached = (page: number) => mockPrisma.pageCache.upsert.mock.calls.map(c => c[0].create).find(c => c.pageNumber === page);
+
+/** Real words have no digits: aa, ba, ca ... */
+const nth = (i: number) => String.fromCharCode(97 + (i % 26), 97 + Math.floor(i / 26));
 
 describe("page repair of a Reporter's Record", () => {
   beforeAll(() => fs.writeFileSync(FILE, ''));
@@ -155,6 +159,52 @@ describe("page repair of a Reporter's Record", () => {
     expect((await rows()).map(r => r.text).join()).toContain('returned the garage key');
   });
 
+  // One picture can give enough text to look like a full page.
+  it('draws the page when the picture on it gives a part of the page', async () => {
+    setDocument('Motion', 'Motion');
+    mockCandidate.mockResolvedValue({ buffer: Buffer.from('picture'), imageIndex: 0 });
+    mockRender.mockResolvedValue({ buffer: Buffer.from('render'), width: 10, height: 10, placeholder: false });
+    const part = 'The upper picture shows the front door of the house and the garage next to it, seen from the street in the morning.';
+    const whole = `${part}\n${Array.from({ length: 30 }, (_, i) => `Item${nth(i)} garage key${nth(i)}`).join('\n')}`;
+    mockOcr.mockImplementation(async (b: Buffer) => ({ text: b.toString() === 'render' ? whole : part, confidence: 90 }));
+    await repair([2]);
+    expect((await rows()).map(r => r.text).join('\n')).toContain(`Item${nth(29)} garage key${nth(29)}`);
+    expect(cached(2).text).toBe(whole);
+  });
+
+  it('does not read a white stand-in image when the picture gave the text', async () => {
+    setDocument('Motion', 'Motion');
+    mockCandidate.mockResolvedValue({ buffer: Buffer.from('picture'), imageIndex: 0 });
+    mockOcr.mockImplementation(async (b: Buffer) => ({ text: b.toString() === 'render' ? SCAN.replace(/\w+/g, (w, i) => w + i).repeat(3) : SCAN, confidence: 90 }));
+    await repair([2]);
+    expect(cached(2).text).toBe(SCAN);
+  });
+
+  it('keeps the old rows when the picture is a stamp and OCR of the page fails', async () => {
+    setDocument('Motion', 'Motion');
+    mockCandidate.mockResolvedValue({ buffer: Buffer.from('picture'), imageIndex: 0 });
+    mockOcr.mockResolvedValue({ text: SCAN, confidence: 90 });
+    await repair([2]);
+    const before = (await rows()).map(r => r.text);
+    mockOcr.mockImplementation(async (b: Buffer) => {
+      if (b.toString() === 'render') throw new Error('server down');
+      return { text: 'Stamp 4', confidence: 90 };
+    });
+    await repair([2]);
+    expect((await rows()).map(r => r.text)).toEqual(before);
+  });
+
+  it('keeps the old rows when the picture is a stamp and OCR refuses the page', async () => {
+    setDocument('Motion', 'Motion');
+    mockCandidate.mockResolvedValue({ buffer: Buffer.from('picture'), imageIndex: 0 });
+    mockOcr.mockResolvedValue({ text: SCAN, confidence: 90 });
+    await repair([2]);
+    const before = (await rows()).map(r => r.text);
+    mockOcr.mockImplementation(async (b: Buffer) => (b.toString() === 'render' ? { text: '', confidence: 0, rejected: true } : { text: 'Stamp 4', confidence: 90 }));
+    await repair([2]);
+    expect((await rows()).map(r => r.text)).toEqual(before);
+  });
+
   it('draws the page when it has a short label and no usable picture', async () => {
     setDocument("Reporter's Record", "Reporter's Record");
     mockOcr.mockImplementation(fromRender);
@@ -180,6 +230,32 @@ describe("page repair of a Reporter's Record", () => {
     await repair([1, 2]);
     expect((await rows()).filter(r => r.page_number === 2).map(r => r.id)).toEqual(before.filter(([, p]) => p === 2).map(([i]) => i));
     expect((await rows()).length).toBe(before.length);
+  });
+
+  it('keeps the old rows when a forced repair reads no text, not the bad text layer', async () => {
+    setDocument('Motion', 'Motion');
+    mockOcr.mockResolvedValue({ text: SCAN, confidence: 90 });
+    await repair([1], { forceOcr: true });
+    const before = (await rows()).map(r => r.text);
+    expect(before.join()).toContain('returned the garage key');
+    mockOcr.mockResolvedValue({ text: '', confidence: 0, rejected: true });
+    expect((await repair([1], { forceOcr: true })).keptOldPages).toEqual([1]);
+    expect((await rows()).map(r => r.text)).toEqual(before);
+  });
+
+  it('keeps the old rows when the drawing gives a few words and OCR refuses the rest', async () => {
+    const { preprocessImage } = jest.requireMock('@/lib/ingestion/image-preprocessor');
+    preprocessImage.mockImplementation(async () => Buffer.from('prepared'));
+    setDocument('Motion', 'Motion');
+    mockOcr.mockResolvedValue({ text: SCAN, confidence: 90 });
+    await repair([2]);
+    const before = (await rows()).map(r => r.text);
+    mockOcr.mockImplementation(async (b: Buffer) => (b.toString() === 'render'
+      ? { text: 'Stamp 4', confidence: 90 } : { text: '', confidence: 0, rejected: true }));
+    const result = await repair([2]);
+    preprocessImage.mockImplementation(async (b: Buffer) => b);
+    expect(result).toMatchObject({ ocrRejectedPages: [2], inkedNoTextPages: [], keptOldPages: [2] });
+    expect((await rows()).map(r => r.text)).toEqual(before);
   });
 
   it('keeps the longer text when the drawing of the page gives less', async () => {

@@ -5,6 +5,8 @@ import { getRedis, isRedisAvailable } from '@/lib/redis';
 import { PIPELINE_STAGES } from '@/lib/pipeline-stages';
 import { lancedbPath } from '@/lib/profiles';
 import { scheduleIndexUpdate } from '@/lib/vector/index-update';
+import { betterReading, readDrawnPage } from '@/lib/ingestion/page-reading';
+import type { OCRResult } from '@/lib/ingestion/ocr-engine';
 
 const logger = createLogger('reindex-pages');
 
@@ -225,7 +227,6 @@ export async function POST(
 
       // --- OCR fallback for low-density pages ---
       const ocrThreshold = config.ocrThreshold || 50;
-      let ocrPageCount = 0;
       const emptyPages: number[] = [];
       // Pages whose text came from OCR this run — persisted as source='ocr'
       // so crash-resume and readiness scoring see the true provenance
@@ -247,6 +248,8 @@ export async function POST(
       // pages "image-only" while the model was returning 11k-32k characters
       // of correct text before degenerating into a repetition loop.
       const ocrRejectedPages = new Set<number>();
+      // OCR of the page drawing failed or was refused, so a stamp is not the page.
+      const drawingUnread = new Set<number>();
 
       const preprocessSettings = {
         upscale: config.ocrUpscale,
@@ -277,6 +280,8 @@ export async function POST(
 
         if (forceOcr || page.textDensity < ocrThreshold) {
           let ocrSuccess = false;
+          // What the page has now. Under forceOcr the text layer is garbage.
+          let reading: OCRResult = { text: forceOcr ? '' : page.text, confidence: 0 };
 
           // Phase 1: Try embedded image OCR (standard path)
           const hasImages = await pdfParser.pageHasImages(doc.filePath, page.pageNumber);
@@ -296,13 +301,11 @@ export async function POST(
 
               const ocrResult = await ocrEngine.recognizeImage(ocrBuffer);
               if (ocrResult.text && ocrResult.text.trim().length > 0) {
+                reading = ocrResult;
                 page.text = ocrResult.text;
                 page.textDensity = ocrResult.text.length;
                 page.renderFailed = false;
-                ocrPageCount++;
                 ocrDonePages.add(page.pageNumber);
-                // A few words can be a stamp on a full page, and a cut answer
-                // holds only part of it: draw the page too.
                 ocrSuccess = ocrResult.text.trim().length >= MIN_OCR_TEXT_LENGTH && !ocrResult.truncated;
                 logger.info(`Page ${page.pageNumber}: OCR complete via candidate image, density=${page.textDensity}`);
               } else {
@@ -324,40 +327,38 @@ export async function POST(
             logger.info(`Page ${page.pageNumber}: no embedded images detected`);
           }
 
-          // Phase 2: Full-page render fallback — render the entire page to image and OCR it.
-          // This catches: text-as-vector-paths, scanned pages with non-standard image formats,
-          // and pages where getOcrCandidateImage filtered out images below size thresholds.
-          // A page can also have a short label as text and the rest as a picture.
-          // Under forceOcr, run it even when a (garbage) text layer exists.
-          if (!ocrSuccess) {
-            logger.info(`Page ${page.pageNumber}: trying full-page render fallback for OCR`);
+          // Phase 2: render the entire page to image and OCR it, always. The text
+          // of one picture can look complete and still miss most of the page: the
+          // page has more pictures, text as vector paths, or OCR skipped lines.
+          // The better of the two readings stays.
+          {
+            logger.info(`Page ${page.pageNumber}: reading the full-page render`);
             try {
               const { renderPage } = await import('@/lib/pdf-page-renderer');
               const { withSemaphore } = await import('@/lib/render-semaphore');
               const rendered = await withSemaphore(() => renderPage(doc.filePath, page.pageNumber, 2.0));
+              // A placeholder is a white image. OCR can invent text for it.
+              if (rendered.placeholder) drawingUnread.add(page.pageNumber);
+              if (rendered.placeholder && ocrSuccess) throw new Error('the page could not be drawn');
               logger.info(`Page ${page.pageNumber}: rendered full page (${rendered.width}x${rendered.height}, ${rendered.buffer.length} bytes)`);
 
-              let ocrBuffer = rendered.buffer;
-              try {
-                ocrBuffer = await preprocessImage(rendered.buffer, preprocessSettings);
-                logger.info(`Page ${page.pageNumber}: preprocessed rendered page (${rendered.buffer.length} → ${ocrBuffer.length} bytes)`);
-              } catch {
-                // Use raw rendered buffer
-              }
-
-              const ocrResult = await ocrEngine.recognizeImage(ocrBuffer);
-              // Keep the longer text. Under forceOcr the text layer is garbage.
-              const kept = forceOcr && !ocrDonePages.has(page.pageNumber) ? 0 : page.text.trim().length;
-              if (ocrResult.text && ocrResult.text.trim().length > kept) {
+              const ocrResult = await readDrawnPage(
+                rendered.buffer,
+                (image) => preprocessImage(image, preprocessSettings),
+                (image) => ocrEngine.recognizeImage(image),
+              );
+              if (betterReading(reading, ocrResult) === ocrResult) {
                 page.text = ocrResult.text;
                 page.textDensity = ocrResult.text.length;
                 page.renderFailed = false;
-                ocrPageCount++;
                 ocrDonePages.add(page.pageNumber);
                 ocrSuccess = true;
                 logger.info(`Page ${page.pageNumber}: full-page render OCR success, density=${page.textDensity}`);
+              } else if (ocrSuccess) {
+                logger.info(`Page ${page.pageNumber}: kept the text of the picture, the full-page render gave no more`);
               } else {
                 if (ocrResult.rejected) {
+                  drawingUnread.add(page.pageNumber);
                   ocrRejectedPages.add(page.pageNumber);
                   logger.warn(
                     `Page ${page.pageNumber}: full-page render OCR output REJECTED by the quality gate `
@@ -391,6 +392,7 @@ export async function POST(
                 }
               }
             } catch (err) {
+              drawingUnread.add(page.pageNumber);
               logger.warn(`Page ${page.pageNumber}: full-page render fallback failed`, {
                 error: err instanceof Error ? err.message : String(err),
               });
@@ -411,7 +413,10 @@ export async function POST(
         try {
           await publishProgress(id, 'text-extraction', 'Extracting page structure...', 72, pages);
           const { produceStructuredPages } = await import('@/lib/ingestion/structure-producer');
-          for (const page of targetPages) page.textFromOcr = ocrDonePages.has(page.pageNumber);
+          for (const page of targetPages) {
+            page.textFromOcr = ocrDonePages.has(page.pageNumber);
+            page.textLayerSuspect = forceOcr;
+          }
           const counters = await produceStructuredPages({
             filePath: doc.filePath,
             pages: targetPages,
@@ -493,7 +498,13 @@ export async function POST(
 
       // This run read no text on these pages, they are not blank, and the index
       // already has text for them. The reading failed, so the old text stays.
-      const unread = emptyPages.filter((n) => !blankVerifiedPages.has(n)
+      // Under forceOcr the text layer may be garbage, so it does not count as read.
+      // Neither does a stamp that OCR read in a picture, when it could not read the page.
+      const stampOnly = targetPages.filter((p) => drawingUnread.has(p.pageNumber)
+        && ocrDonePages.has(p.pageNumber) && p.text.trim().length < MIN_OCR_TEXT_LENGTH)
+        .map((p) => p.pageNumber);
+      const notRead = [...new Set([...(forceOcr ? pages.filter((n) => !ocrDonePages.has(n)) : emptyPages), ...stampOnly])];
+      const unread = notRead.filter((n) => !blankVerifiedPages.has(n)
         && !exhibitChunks.some((c) => c.metadata.pageNumber === n));
       const keptOldPages = new Set(unread.length > 0
         ? await vectorStore.chunkPages({ documentId: id, pages: unread })
@@ -560,7 +571,7 @@ export async function POST(
       }
 
       // --- Chunk target pages (exclude empty pages) ---
-      const nonEmptyPages = targetPages.filter(p => !emptyPages.includes(p.pageNumber));
+      const nonEmptyPages = targetPages.filter(p => !emptyPages.includes(p.pageNumber) && !keptOldPages.has(p.pageNumber));
       // Page OCR and the exhibit step can read the same image. A full ingest skips
       // page OCR on a page in an exhibit or motion range when the exhibit step
       // returned text. So there the page row gets the text layer. Other pages keep
@@ -685,13 +696,13 @@ export async function POST(
       } catch {}
 
       await clearProgress(id);
-      logger.info(`Reindex complete: ${targetPages.length} pages, ${embeddedChunks.length} chunks, ${ocrPageCount} OCR, ${emptyPages.length} empty`);
+      logger.info(`Reindex complete: ${targetPages.length} pages, ${embeddedChunks.length} chunks, ${ocrDonePages.size} OCR, ${emptyPages.length} empty`);
 
       return NextResponse.json({
         success: true,
         pagesProcessed: targetPages.length,
         chunksCreated: embeddedChunks.length,
-        ocrPages: ocrPageCount,
+        ocrPages: ocrDonePages.size,
         exhibitCount,
         emptyPages,
         // Subset of emptyPages whose old rows were kept.

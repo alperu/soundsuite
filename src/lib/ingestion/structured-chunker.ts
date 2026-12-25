@@ -132,7 +132,11 @@ export class StructuredChunker implements ITextChunker {
       ...innerChunks.map((c, i) => ({ c, order: i })),
       ...structuralChunks.map((c, i) => ({ c, order: i })),
     ];
-    tagged.sort((a, b) => a.c.metadata.pageNumber - b.c.metadata.pageNumber || a.order - b.order);
+    // OCR copies come after all other chunks, so those keep the numbers that they
+    // have without the copies. The quote check joins chunks by these numbers.
+    const isCopy = (t: { c: Chunk }) => Number(t.c.metadata.blockType === 'page_ocr');
+    tagged.sort((a, b) => isCopy(a) - isCopy(b)
+      || a.c.metadata.pageNumber - b.c.metadata.pageNumber || a.order - b.order);
     tagged.forEach((t, i) => { t.c.metadata.chunkIndex = i; });
 
     logger.info('Structured chunking complete', {
@@ -165,6 +169,7 @@ export class StructuredChunker implements ITextChunker {
     sacPrefix: string,
   ): Chunk[] {
     const chunks: Chunk[] = [];
+    const blocks = (page.blocks ?? []).filter(b => !b.ocrCopy);
     let heading = '';
     // The current heading block until a chunk uses it, and the older ones that
     // no chunk used.
@@ -319,7 +324,7 @@ export class StructuredChunker implements ITextChunker {
       flushRows();
     };
 
-    for (const block of page.blocks ?? []) {
+    for (const block of blocks) {
       switch (block.type) {
         case 'heading':
           flushParas();
@@ -390,7 +395,7 @@ export class StructuredChunker implements ITextChunker {
     // without making it invisible, and keeps it distinguishable from real
     // prose in provenance.
     if (chunks.length === 0) {
-      const salvage = (page.blocks ?? [])
+      const salvage = blocks
         .map(b => b.text?.trim())
         .filter((t): t is string => !!t)
         .join('\n');
@@ -399,9 +404,21 @@ export class StructuredChunker implements ITextChunker {
           text: prefixFor(heading) + piece,
           metadata: meta({
             blockType: 'page_fallback',
-            orders: (page.blocks ?? []).map(b => b.order),
-            bboxes: (page.blocks ?? []).map(b => b.bbox),
+            orders: blocks.map(b => b.order),
+            bboxes: blocks.map(b => b.bbox),
           }),
+        });
+      }
+    }
+
+    // A second reading of the page. It has no heading, and the other chunks of the page
+    // stay the same as without it.
+    for (const copy of page.blocks ?? []) {
+      if (!copy.ocrCopy) continue;
+      for (const piece of splitLongText(copy.text.trim(), Math.max(MIN_BODY_BUDGET, PROSE_MAX_CHARS - sacPrefix.length))) {
+        chunks.push({
+          text: sacPrefix + piece,
+          metadata: meta({ blockType: 'page_ocr', orders: [copy.order], noHeadingPath: true }),
         });
       }
     }

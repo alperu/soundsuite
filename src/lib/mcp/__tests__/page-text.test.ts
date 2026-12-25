@@ -36,6 +36,19 @@ describe('a quotation over a seam', () => {
     expect(hits(rows, 'the court will take a recess')).toEqual(['exact@4-5']);
   });
 
+  it('runs over two pages when the first one also has a second reading by OCR', () => {
+    const ocr = (page: number, text: string) => block(page, text, [2], '', 'page_ocr');
+    // The indexer numbers the OCR copies after all the other chunks.
+    const rows = [
+      block(4, 'Qzvk xrwp.\nThe clerk noted that the landlord', [0, 1]), block(5, 'would pay for the roof.', [0]), block(6, 'Signed.', [0]),
+      ocr(4, 'The key came back. The clerk noted that the lamdlord'), ocr(4, 'Page 4 of 9'), ocr(5, 'would pay for the roof. Page 5 of 9'),
+    ];
+    expect(hits(rows, 'noted that the landlord would pay for')).toEqual(['exact@4-5']);
+    expect(hits(rows, 'The key came back')).toEqual(['exact@4']);
+    expect(hits(rows, 'the roof. Signed')).toEqual(['exact@5-6']);
+    expect(hits(rows, 'would pay for the roof. The key')).toEqual([]);
+  });
+
   it('does not jump over a page with no text', () => {
     const rows = [chunk(4, 'the court will'), chunk(6, 'take a recess')];
     expect(hits(rows, 'the court will take a recess')).toEqual([]);

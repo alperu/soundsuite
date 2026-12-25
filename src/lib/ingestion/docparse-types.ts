@@ -50,6 +50,9 @@ export interface DocparseBlock {
   bbox: [number, number, number, number] | null;
   /** Reading-order index within the page. */
   order: number;
+  /** Another reading by OCR of text that other blocks of the page hold. It gets its
+   * own chunks (`page_ocr`), so the other chunks and the page flow do not change. */
+  ocrCopy?: boolean;
   /** Never fabricated — undefined unless a producer measures one. */
   confidence?: number;
   /** Identifiers extracted from furniture blocks before they are excluded

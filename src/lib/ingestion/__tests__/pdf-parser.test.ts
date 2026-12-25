@@ -307,6 +307,15 @@ describe('PDFParser', () => {
       expect(candidate!.buffer).toBe(goodData);
     });
 
+    it('says when the page has more than one picture', async () => {
+      const image = (page: number, imageIndex: number, side: number) => ({ page, imageIndex, width: side, height: side, data: Buffer.alloc(6000, 0xff) });
+      mockImagesPerPageAsync.mockResolvedValue([image(1, 0, 800), image(1, 1, 400), image(2, 0, 800), image(2, 1, 40)]);
+
+      await parser.loadDocument('/test/file.pdf');
+      expect(await parser.getOcrCandidateImage('/test/file.pdf', 1)).toMatchObject({ imageIndex: 0, morePictures: true });
+      expect(await parser.getOcrCandidateImage('/test/file.pdf', 2)).toMatchObject({ imageIndex: 0, morePictures: false });
+    });
+
     it('should return null when no images exist on page', async () => {
       mockImagesPerPageAsync.mockResolvedValue([]);
 

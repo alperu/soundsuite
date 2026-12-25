@@ -46,6 +46,9 @@ export interface PageText {
   /** True when `text` came from OCR, not from the PDF text layer. Read only by
    * structure-producer, so it is not twin-declared in text-chunker.ts. */
   textFromOcr?: boolean;
+  /** True when OCR ran because the text layer may be unreadable, such as a broken
+   * font. Read only by structure-producer. */
+  textLayerSuspect?: boolean;
   /** Structured blocks from a docparse producer (PLAN-ss-docparse §0.1).
    * NOTE: declared on BOTH PageText interfaces (here and text-chunker.ts) —
    * they are structurally-typed twins; adding a field to only one silently
@@ -139,6 +142,8 @@ export function isImageOcrWorthy(image: { width: number; height: number; buffer:
 export interface OcrCandidate {
   buffer: Buffer;
   imageIndex: number;
+  /** The page has another picture of this size, so this one is not the whole page. */
+  morePictures?: boolean;
 }
 
 /**
@@ -634,11 +639,12 @@ export class PDFParser {
     const pageImages = allImages.filter((img) => img.page === pageNumber);
 
     if (pageImages.length === 0) return null;
+    const morePictures = pageImages.filter((img) => img.width >= MIN_OCR_WIDTH && img.height >= MIN_OCR_HEIGHT).length > 1;
 
     // First pass: find the first OCR-worthy image
     for (const img of pageImages) {
       if (isImageOcrWorthy({ width: img.width, height: img.height, buffer: img.data })) {
-        return { buffer: img.data, imageIndex: img.imageIndex };
+        return { buffer: img.data, imageIndex: img.imageIndex, morePictures };
       }
     }
 
@@ -647,7 +653,7 @@ export class PDFParser {
       a.data.byteLength >= b.data.byteLength ? a : b
     );
     if (largest.width >= MIN_OCR_WIDTH && largest.height >= MIN_OCR_HEIGHT && largest.data.byteLength >= MIN_OCR_BYTES) {
-      return { buffer: largest.data, imageIndex: largest.imageIndex };
+      return { buffer: largest.data, imageIndex: largest.imageIndex, morePictures };
     }
 
     return null;

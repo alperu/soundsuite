@@ -41,7 +41,7 @@ const exhibit = (pageNumber: number, extractedText: string, outcome: string) => 
 });
 const rejected = { text: '', confidence: 0, rejected: true, rejectionReasons: ['repetition-loop'], rejectedTextLength: 9000 };
 
-async function ingest(pages: PageText[], exhibits: ReturnType<typeof exhibit>[] = []) {
+async function ingest(pages: PageText[], exhibits: ReturnType<typeof exhibit>[] = [], candidate: object = {}) {
   extractExhibits.mockResolvedValue({ exhibits, totalCount: exhibits.length, ocrFailedCount: 0 });
   const row = { id: 'd', caseId: 'c', case: { id: 'c', name: 'Case' }, filePath: '/x.pdf', fileName: 'x.pdf', status: 'QUEUED' };
   const model = () => new Proxy({} as Record<string, jest.Mock>, {
@@ -55,7 +55,7 @@ async function ingest(pages: PageText[], exhibits: ReturnType<typeof exhibit>[] 
       extractText: jest.fn().mockResolvedValue(pages), loadDocument: jest.fn(), releaseDocument: jest.fn(),
       getPageCount: jest.fn().mockResolvedValue(10),
       pageHasImages: jest.fn().mockResolvedValue(true),
-      getOcrCandidateImage: jest.fn().mockResolvedValue({ buffer: IMAGE, imageIndex: 0 }),
+      getOcrCandidateImage: jest.fn().mockResolvedValue({ buffer: IMAGE, imageIndex: 0, ...candidate }),
     } as never,
     { recognizeImage, terminate: jest.fn() } as never,
     { chunkPages, chunkExhibitText: jest.fn().mockResolvedValue([]) } as never,
@@ -70,6 +70,9 @@ async function ingest(pages: PageText[], exhibits: ReturnType<typeof exhibit>[] 
   return { result, text };
 }
 const inputs = () => recognizeImage.mock.calls.map(([b]) => (b as Buffer).toString());
+
+/** Real words have no digits: aa, ba, ca ... */
+const nth = (i: number) => String.fromCharCode(97 + (i % 26), 97 + Math.floor(i / 26));
 
 describe('page OCR', () => {
   beforeEach(() => {
@@ -114,6 +117,32 @@ describe('page OCR', () => {
     expect(inputs()).toEqual(['image', 'render']);
     expect(text[7]).toBe(LONG);
     expect(result.ocrFallbackPages).toBe(1);
+  });
+
+  const MORE = Array.from({ length: 40 }, (_, i) => `Item${nth(i)} garage key${nth(i)}`).join('\n');
+
+  it('draws the page too when it has more pictures, and keeps the fuller text', async () => {
+    recognizeImage.mockImplementation(async (b: Buffer) => ({ text: b.equals(RENDER) ? MORE : LONG, confidence: 90 }));
+    const { result, text } = await ingest([textPage(1), scan(7)], [], { morePictures: true });
+    expect(inputs()).toEqual(['image', 'render']);
+    expect(text[7]).toBe(MORE);
+    expect(result.ocrOutcomes?.pages).toEqual({ ok: 1 });
+  });
+
+  it('keeps the text of the picture when the drawing gives no more', async () => {
+    recognizeImage.mockImplementation(async (b: Buffer) => ({ text: b.equals(RENDER) ? LONG.toUpperCase() : LONG, confidence: 90 }));
+    expect((await ingest([textPage(1), scan(7)], [], { morePictures: true })).text[7]).toBe(LONG);
+  });
+
+  it('says so when the drawing of a page with more pictures fails', async () => {
+    recognizeImage.mockResolvedValueOnce({ text: LONG, confidence: 90 }).mockRejectedValueOnce(new Error('server down'));
+    const { result, text } = await ingest([textPage(1), scan(7)], [], { morePictures: true });
+    expect([result.success, text[7]]).toEqual([true, LONG]);
+  });
+
+  it('draws the page when the text of the picture is cut', async () => {
+    recognizeImage.mockResolvedValueOnce({ text: LONG, confidence: 90, truncated: true }).mockResolvedValue({ text: MORE, confidence: 90 });
+    expect((await ingest([textPage(1), scan(7)])).text[7]).toBe(MORE);
   });
 
   it('tries the full page only once, and says the page was rejected', async () => {
