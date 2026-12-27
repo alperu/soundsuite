@@ -653,15 +653,11 @@ export async function POST(
       const pagesToClear = pages.filter((p) => !keptOldPages.has(p));
       logger.info(`Clearing old vectors for pages [${pagesToClear.join(', ')}]`);
       const newExhibitPages = new Set(exhibitChunks.map((c) => c.metadata.pageNumber));
-      await vectorStore.deleteByPages(id, pagesToClear, {
+      await vectorStore.replacePages(id, pagesToClear, embeddedChunks, {
         pages: pagesToClear.filter((p) => !newExhibitPages.has(p)),
         pathEndings: unreadImages,
       });
-
-      if (embeddedChunks.length > 0) {
-        await vectorStore.insertChunks(embeddedChunks);
-        logger.info(`Inserted ${embeddedChunks.length} new vectors`);
-      }
+      logger.info(`Inserted ${embeddedChunks.length} new vectors`);
       scheduleIndexUpdate();
 
       try {

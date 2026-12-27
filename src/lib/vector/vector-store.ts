@@ -13,6 +13,7 @@
 
 import * as lancedb from '@lancedb/lancedb';
 import { readKeywordIndexRows, type TableState } from './keyword-index';
+import { planChunkNumbers } from './chunk-numbers';
 import { asFilterError, guardClauses, sqlText, sqlTextList } from './where-clause';
 import {
   MatchQuery,
@@ -190,6 +191,10 @@ const VERSION_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
  * the limit moves forward by the time the work takes. This covers that.
  */
 const PRUNE_MARGIN_MS = 10 * 60 * 1000;
+
+/** The page repair that runs now, for each document. On globalThis: each route may load its own copy. */
+const replacing: Map<string, Promise<void>> =
+  ((globalThis as unknown as { __ssReplacingPages?: Map<string, Promise<void>> }).__ssReplacingPages ??= new Map());
 
 /**
  * VectorStore manages document embeddings in LanceDB.
@@ -1162,6 +1167,81 @@ export class VectorStore {
       await this.table.delete(`document_id = ${sqlText(documentId)} AND page_number IN (${pageList})${keep}`);
     } catch (error) {
       throw new Error(`Failed to delete chunks for pages [${pageNumbers.join(', ')}] of document ${documentId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /**
+   * Put new chunks in the place of the old chunks of `pages`, and move the
+   * numbers of the later rows. Order: delete, move, insert. A stop on the way
+   * leaves a gap in the numbers, never a wrong neighbour. One document at a time.
+   */
+  async replacePages(
+    documentId: string,
+    pages: number[],
+    chunks: EmbeddedChunk[],
+    keepExhibits: { pages?: number[]; pathEndings?: string[] } = {},
+  ): Promise<void> {
+    const key = `${this.config.dbPath}|${documentId}`;
+    const before = replacing.get(key) ?? Promise.resolve();
+    const mine = before.then(async () => {
+      const plan = await this.planPages(documentId, pages, chunks);
+      await this.deleteByPages(documentId, pages, keepExhibits);
+      await this.insertChunks(plan && await this.moveChunkNumbers(documentId, plan.moved) ? plan.chunks : chunks);
+    });
+    const settled = mine.catch(() => undefined);
+    replacing.set(key, settled);
+    try {
+      await mine;
+    } finally {
+      if (replacing.get(key) === settled) replacing.delete(key);
+    }
+  }
+
+  /** Null: no plan. The repair goes on, and the quote check then joins no chunks in this document. */
+  private async planPages(documentId: string, pages: number[], chunks: EmbeddedChunk[]) {
+    const own = chunks.filter(c => !c.metadata.isExhibit);
+    if (!this.table || own.length === 0) return null;
+    try {
+      await this.refresh();
+      const rows = await this.table.query()
+        .select(['id', 'page_number', 'chunk_index', 'block_type'])
+        .where(`document_id = ${sqlText(documentId)} AND is_exhibit IS NOT TRUE`)
+        .toArray();
+      const numbers = planChunkNumbers(
+        rows.map((r: any) => ({ page: Number(r.page_number), index: Number(r.chunk_index), copy: r.block_type === 'page_ocr' })),
+        new Set(pages),
+        own.map(c => ({ page: c.metadata.pageNumber, index: c.metadata.chunkIndex, copy: c.metadata.blockType === 'page_ocr' })),
+      );
+      const numberOf = new Map(own.map((c, i) => [c, numbers.fresh[i]]));
+      return {
+        moved: rows.flatMap((r: any, i: number) => {
+          const chunk_index = numbers.old[i];
+          return chunk_index === undefined || chunk_index === Number(r.chunk_index) ? [] : [{ id: r.id as string, chunk_index }];
+        }),
+        chunks: chunks.map(c => (numberOf.has(c)
+          ? { ...c, metadata: { ...c.metadata, chunkIndex: numberOf.get(c)! } }
+          : c)),
+      };
+    } catch (error) {
+      logger.warn('No chunk numbers planned for a page repair', {
+        documentId, error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  }
+
+  /** One table version: all rows move or none. Writes only this column, and adds no row. */
+  private async moveChunkNumbers(documentId: string, moved: Array<{ id: string; chunk_index: number }>): Promise<boolean> {
+    if (!this.table || moved.length === 0) return true;
+    try {
+      await this.refresh();
+      await this.table.mergeInsert('id').whenMatchedUpdateAll().execute(moved);
+      return true;
+    } catch (error) {
+      logger.warn('Chunk numbers of later pages did not move', {
+        documentId, error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
     }
   }
 
