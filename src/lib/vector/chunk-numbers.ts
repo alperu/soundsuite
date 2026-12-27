@@ -28,8 +28,8 @@ function spansByPage(rows: NumberedRow[]): Map<number, Span> {
 }
 
 /** Numbers missing between two old pages. Numbers that go back say nothing: count one. */
-const gapBetween = (last: number | undefined, first: number | undefined) =>
-  last === undefined || first === undefined ? 0 : first > last ? first - last - 1 : 1;
+const gapBetween = (last: number, first: number | undefined) =>
+  first === undefined ? 0 : first > last ? first - last - 1 : 1;
 
 /**
  * @param old     all page rows of the document before the repair, no exhibit rows
@@ -44,13 +44,14 @@ export function planChunkNumbers(old: NumberedRow[], cleared: ReadonlySet<number
   const freshNumbers: number[] = new Array(fresh.length);
   const oldNumbers: Array<number | undefined> = new Array(old.length).fill(undefined);
   let next = 0;
+  /** The last old number before this page. The numbers of a full ingest start at 0. */
+  let last = -1;
   for (const copy of [false, true]) {
     const oldSpans = spansByPage(old.filter(r => r.copy === copy));
     const freshSpans = spansByPage(fresh.filter(r => r.copy === copy));
     const oldPages = [...oldSpans.keys()].sort((a, b) => a - b);
     const pages = [...new Set([...oldPages, ...freshSpans.keys()])].sort((a, b) => a - b);
     let gap = 0;
-    let last: number | undefined;
     const place = (rows: NumberedRow[], page: number, span: Span, numbers: Array<number | undefined>) => {
       rows.forEach((r, i) => {
         if (r.copy === copy && r.page === page) numbers[i] = next + r.index - span.first;

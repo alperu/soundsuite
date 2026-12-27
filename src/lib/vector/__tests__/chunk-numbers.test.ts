@@ -43,6 +43,8 @@ describe('planChunkNumbers', () => {
 
   it('keeps the gap on both sides of a page that had no rows', () => {
     expect(repair([row(1, 0), row(3, 4)], [2], [row(2, 0)]).map(r => r.index)).toEqual([0, 4, 8]);
+    // The first chunk of the document was lost.
+    expect(repair([row(2, 1), row(3, 2)], [1], [row(1, 0)]).map(r => r.index)).toEqual([1, 3, 4]);
   });
 
   it('keeps the gap when a cleared page gets no chunk', () => {
