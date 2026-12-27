@@ -372,6 +372,30 @@ were better than the old ones against a fresh reading, or held clearly more word
 | Rows on all other pages | 0 removed, 0 changed, 0 added |
 | Documents and keyword index | 99 `INDEXED`, all 46,570 chunks in the keyword index |
 
+**Chunk numbers after a repair (fixed on 2026-12-27, commits `7558f607` and `bd5b391c`):**
+
+A repair numbered its new chunks from 0. In 18 of 99 documents some numbers were there twice, and then `page-text.ts`
+joined no two chunks of the document. `VectorStore.replacePages` now puts new chunks in the place of the old ones and
+moves the later rows in one step (`chunk-numbers.ts`). A gap that can mean a lost chunk stays a gap. If the rows cannot
+move, the text is still written, and the quote check stays careful.
+
+The 18 documents got new numbers. The numbers from before the repairs came from an older table version, so nobody had to
+guess whether a chunk was lost.
+
+| Check on the 18 documents | Result |
+|---|---|
+| Rows with a new number | 14,650 of 22,672; no number is there twice, no gap |
+| Text, vectors and other columns of all 46,570 rows | 0 changed |
+| Quotes inside one chunk, sample of 2,440 | exact before 1,978, after 2,028, none lost |
+| Quotes over the end of a page that was not repaired, sample of 1,535 | exact before 35, after 1,409 |
+| Quotes over the end of a repaired page, all 199 | exact before 0, after 172 |
+
+The sample quotes hold no printed line numbers. A quote that holds one can now give `different-number` in these documents,
+as it already did in all the others. That is the rule of task 90: a printed line number is not a word of the page.
+
+The other 27 are places where the index shows that text can be missing, or a printed number is in the way.
+Backup of the old numbers: `/data/v1/backups/renumber-20261227/plan.json`.
+
 **Still open:**
 
 - About 40 more live OCR pages seem to have a bad text layer (known English words under 20 %). In a trial of an earlier
@@ -379,8 +403,5 @@ were better than the old ones against a fresh reading, or held clearly more word
   lists of names and codes look the same.
 - On a page with a bad text layer, search can find both texts. A number that OCR misread can match a quote with that
   wrong number.
-- A page repair numbers its chunks from 0. In 18 of 99 documents some chunk numbers are there twice, and then
-  `page-text.ts` joins no two chunks of that document. A quote over a page end is `missing-text` there, not `exact`. This is older than the fix
-  above. The repair must give numbers that fit, and the 18 documents need new numbers.
 - A cut table of numbers can lose to a whole reading with up to 10 % fewer numbers.
 - After a stopped ingest, a page read from `PageCache` can miss the mark for a bad text layer.
