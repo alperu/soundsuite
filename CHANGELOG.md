@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.1](https://github.com/alperu/soundsuite/compare/v1.7.0...v1.7.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **ai:** current OpenAI, Claude, Gemini, Groq and Grok models ([0b26e4d](https://github.com/alperu/soundsuite/commit/0b26e4db19b1533009e76dd98bed9cc00f23d3f3))
+
 ## [1.7.0](https://github.com/alperu/soundsuite/compare/v1.6.0...v1.7.0) (2026-12-27)
 
 
