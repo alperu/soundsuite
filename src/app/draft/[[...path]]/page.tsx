@@ -13,7 +13,7 @@ import DraftMinimap from '@/components/draft/draft-minimap';
 import DraftHeadingNav from '@/components/draft/draft-heading-nav';
 import type { DraftSummary, DraftFull } from '@/lib/draft/draft-types';
 import { useDraftStream } from '@/hooks/use-draft-stream';
-import { AI_PROVIDERS, type AIProviderKey } from '@/lib/ai/models';
+import { AI_PROVIDERS, catalogModelId, type AIProviderKey } from '@/lib/ai/models';
 
 const DraftEditor = dynamic(() => import('@/components/draft/draft-editor'), {
   ssr: false,
@@ -700,7 +700,7 @@ export default function DraftPage() {
             onChange={e => {
               const p = e.target.value as AIProviderKey;
               setProvider(p);
-              setModel(AI_PROVIDERS[p].models[0]?.id || '');
+              setModel(catalogModelId(p, undefined));
             }}
             className="px-1.5 py-0.5 border border-gray-300 rounded text-xs bg-white"
           >
@@ -709,7 +709,7 @@ export default function DraftPage() {
             ))}
           </select>
           <select
-            value={model}
+            value={catalogModelId(provider, model)}
             onChange={e => setModel(e.target.value)}
             className="px-1.5 py-0.5 border border-gray-300 rounded text-xs bg-white"
           >

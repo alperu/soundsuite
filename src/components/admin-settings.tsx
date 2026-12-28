@@ -335,22 +335,26 @@ export default function AdminSettings({ initialConfig, initialModelDownloads }: 
             </div>
           </label>
 
-          <label className="flex items-start p-4 border rounded-lg cursor-pointer hover:bg-gray-50">
-            <input
-              type="radio"
-              name="provider"
-              value="claude"
-              checked={config.embeddingProvider === 'claude'}
-              onChange={() => handleProviderChange('claude')}
-              className="mt-1 h-4 w-4 text-blue-600"
-            />
-            <div className="ml-3">
-              <div className="font-medium text-gray-900">Claude (Anthropic)</div>
-              <div className="text-sm text-gray-600">
-                Note: Claude does not currently provide embeddings. This option is a placeholder.
+          {/* Not offered: Anthropic has no embeddings. Shown only when an old
+              setting still names it, so the user can see why and change it. */}
+          {config.embeddingProvider === 'claude' && (
+            <label className="flex items-start p-4 border rounded-lg cursor-pointer hover:bg-gray-50">
+              <input
+                type="radio"
+                name="provider"
+                value="claude"
+                checked={config.embeddingProvider === 'claude'}
+                onChange={() => handleProviderChange('claude')}
+                className="mt-1 h-4 w-4 text-blue-600"
+              />
+              <div className="ml-3">
+                <div className="font-medium text-gray-900">Claude (Anthropic)</div>
+                <div className="text-sm text-gray-600">
+                  Claude has no embeddings, so this choice cannot index documents. Choose another provider.
+                </div>
               </div>
-            </div>
-          </label>
+            </label>
+          )}
 
           <label className="flex items-start p-4 border rounded-lg cursor-pointer hover:bg-gray-50">
             <input

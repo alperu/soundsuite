@@ -8,7 +8,7 @@
  */
 
 import { completeAI, AIMessage } from '../../ai/ai-provider';
-import { AIProviderKey, AI_PROVIDERS } from '../../ai/models';
+import { AIProviderKey, AI_PROVIDERS, DEFAULT_MODELS } from '../../ai/models';
 import { getConfig, AppConfig } from '../../db/config';
 import { ToolExecutionContext } from '../tool-types';
 import { McpError } from '../llm-policy';
@@ -23,16 +23,8 @@ import { rerank } from '../../search/reranker';
  */
 let _providerOverride: { provider: AIProviderKey; model: string } | null = null;
 
-/** Default models per provider — pick a capable but cost-effective model. */
-export const DEFAULT_MODELS: Record<AIProviderKey, string> = {
-  ollama: 'qwen2.5:14b',
-  groq: 'llama-3.3-70b-versatile',
-  openai: 'gpt-5.6-terra',
-  anthropic: 'claude-sonnet-5',
-  gemini: 'gemini-3.5-flash',
-  grok: 'grok-4.5',
-  openrouter: 'deepseek/deepseek-v4-flash',
-};
+// The table lives next to the model list; MCP callers import it from here.
+export { DEFAULT_MODELS };
 
 /**
  * Determine the first available AI provider from the app config.

@@ -6,6 +6,7 @@
  * Returns null if no LLM API key is configured (graceful skip).
  */
 
+import { FAST_MODELS } from '../ai/models';
 import { createLogger } from '../logger';
 
 const logger = createLogger('DocumentSummarizer');
@@ -28,11 +29,11 @@ const PROVIDER_PREFERENCE: Array<{
   model: string; // default model; Ollama overridden by config.ollamaCompletionModel
 }> = [
   { provider: 'ollama', configKey: 'ollamaHost', model: 'qwen3.5:14b' },
-  { provider: 'groq', configKey: 'groqApiKey', model: 'llama-3.1-8b-instant' },
-  { provider: 'gemini', configKey: 'geminiApiKey', model: 'gemini-3.5-flash' },
-  { provider: 'openai', configKey: 'openaiApiKey', model: 'gpt-5.6-luna' },
-  { provider: 'grok', configKey: 'grokApiKey', model: 'grok-4.5' },
-  { provider: 'anthropic', configKey: 'claudeApiKey', model: 'claude-haiku-4-5-20251001' },
+  { provider: 'groq', configKey: 'groqApiKey', model: FAST_MODELS.groq },
+  { provider: 'gemini', configKey: 'geminiApiKey', model: FAST_MODELS.gemini },
+  { provider: 'openai', configKey: 'openaiApiKey', model: FAST_MODELS.openai },
+  { provider: 'grok', configKey: 'grokApiKey', model: FAST_MODELS.grok },
+  { provider: 'anthropic', configKey: 'claudeApiKey', model: FAST_MODELS.anthropic },
 ];
 
 /** Timeout for summarization LLM calls (60 seconds). */

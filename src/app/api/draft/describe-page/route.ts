@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db/prisma';
 import * as lancedb from '@lancedb/lancedb';
 import { streamAI, type AIMessage } from '@/lib/ai/ai-provider';
-import { AI_PROVIDER_KEYS, type AIProviderKey } from '@/lib/ai/models';
+import { AI_PROVIDER_KEYS, catalogModelId, type AIProviderKey } from '@/lib/ai/models';
 import { lancedbPath } from '@/lib/profiles';
 
 /**
@@ -122,7 +122,7 @@ Write in a professional legal style, 2-4 sentences. Do not speculate beyond what
 
           for await (const event of streamAI({
             provider: provider as AIProviderKey,
-            model,
+            model: catalogModelId(provider as AIProviderKey, model),
             messages,
             maxTokens: 512,
             temperature: 0.3,

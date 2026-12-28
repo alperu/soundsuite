@@ -4,11 +4,11 @@ jest.mock('../../db/config', () => ({ getConfig: jest.fn() }));
 jest.mock('../tools/ai-helper', () => ({
   DEFAULT_MODELS: {
     ollama: 'qwen2.5:14b',
-    groq: 'llama-3.3-70b-versatile',
-    openai: 'gpt-5.6-terra',
-    anthropic: 'claude-sonnet-5',
-    gemini: 'gemini-3.5-flash',
-    grok: 'grok-4.5',
+    groq: 'openai/gpt-oss-120b',
+    openai: 'gpt-6.2-sol',
+    anthropic: 'claude-sonnet-5-6',
+    gemini: 'gemini-helium',
+    grok: 'grok-4.7',
   },
   getAvailableProvider: jest.fn().mockRejectedValue(new Error('none')),
 }));
@@ -49,7 +49,7 @@ describe('getDefaultRouting (routed profile, cloud-first)', () => {
     expect(info.source).toBe('code:cloud');
     expect(info.notes).toEqual([]);
     expect(info.routing.fast).toEqual({ provider: 'ollama', model: 'local-9b' });
-    expect(info.routing.deep).toMatchObject({ provider: 'anthropic', model: 'claude-sonnet-5', effort: 'medium' });
+    expect(info.routing.deep).toMatchObject({ provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'medium' });
     expect(info.routing['deep-report']).toMatchObject({ provider: 'anthropic', multiPass: true });
     expect(info.routing['deep-rlm']).toMatchObject({ provider: 'anthropic', useRlm: true, rlmMaxRounds: 4 });
     expect(await getDefaultRouting()).toEqual(info.routing);
@@ -58,7 +58,7 @@ describe('getDefaultRouting (routed profile, cloud-first)', () => {
   it('picks cloud providers in order anthropic, openai, gemini, groq, grok', async () => {
     mockedGetConfig.mockResolvedValue({ aiPrimaryProvider: 'ollama', ollamaHost: 'x', groqApiKey: 'g', geminiApiKey: 'gm' } as never);
     const info = await getDefaultRoutingInfo();
-    expect(info.routing.deep).toMatchObject({ provider: 'gemini', model: 'gemini-3.5-flash' });
+    expect(info.routing.deep).toMatchObject({ provider: 'gemini', model: 'gemini-helium' });
   });
 
   it('nothing configured → Ollama on every tier, deep-report single-pass, note attached', async () => {
@@ -84,20 +84,20 @@ describe('getDefaultRouting (routed profile, cloud-first)', () => {
   it('primary=anthropic → deep tiers use the primary model', async () => {
     mockedGetConfig.mockResolvedValue({
       aiPrimaryProvider: 'anthropic',
-      aiPrimaryModel: 'claude-opus-5',
+      aiPrimaryModel: 'claude-opus-5-5',
       claudeApiKey: 'sk-test',
       openaiApiKey: 'sk-o',
     } as never);
     const info = await getDefaultRoutingInfo();
     expect(info.source).toBe('code:cloud');
-    expect(info.routing.deep).toMatchObject({ provider: 'anthropic', model: 'claude-opus-5', effort: 'medium' });
+    expect(info.routing.deep).toMatchObject({ provider: 'anthropic', model: 'claude-opus-5-5', effort: 'medium' });
     expect(info.routing.fast.provider).toBe('ollama');
   });
 
   it('primary is a cloud provider without a key → falls through to the first configured one', async () => {
     mockedGetConfig.mockResolvedValue({ aiPrimaryProvider: 'anthropic', openaiApiKey: 'sk-o' } as never);
     const info = await getDefaultRoutingInfo();
-    expect(info.routing.deep).toMatchObject({ provider: 'openai', model: 'gpt-5.6-terra' });
+    expect(info.routing.deep).toMatchObject({ provider: 'openai', model: 'gpt-6.2-sol' });
   });
 
   it('env keys count as configured', async () => {

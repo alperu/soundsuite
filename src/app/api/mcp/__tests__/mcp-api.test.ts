@@ -133,7 +133,7 @@ describe('POST /api/mcp/execute', () => {
 describe('POST /api/mcp/execute — LLM policy on raw fields', () => {
   it.each([
     ['provider only', { provider: 'anthropic' }],
-    ['provider + model', { provider: 'anthropic', model: 'claude-sonnet-5' }],
+    ['provider + model', { provider: 'anthropic', model: 'claude-sonnet-5-6' }],
   ])('refuses a non-Ollama provider under local (%s) with 403 POLICY_VIOLATION', async (_label, extra) => {
     const { POST } = await import('../execute/route')
     const res = await POST(postReq({ tool: 'query_case_knowledge', params: { query: 'test' }, ...extra }))

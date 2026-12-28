@@ -6,7 +6,17 @@
  * Reads API keys from the Config table via getConfig().
  */
 
-import { AIProviderKey, AI_PROVIDERS, supportsAdaptiveEffort, shapeOpenAICompatParams } from './models';
+import {
+  AIProviderKey,
+  AI_PROVIDERS,
+  FAST_MODELS,
+  REASONING_ROOM,
+  acceptsForcedTool,
+  currentModelId,
+  shapeOpenAICompatParams,
+  supportsAdaptiveEffort,
+  thinksByDefault,
+} from './models';
 import { getConfig, AppConfig } from '../db/config';
 
 export interface AIMessage {
@@ -308,68 +318,81 @@ export type StreamEvent =
   | { type: 'thinking'; text: string }
   | { type: 'done'; content: string; model: string; provider: AIProviderKey; usage: { inputTokens: number; outputTokens: number } };
 
+/** Added to the system prompt when a JSON call cannot force the tool. */
+const CALL_JSON_TOOL =
+  'Return your result by calling the emit_json_result tool exactly once. Write no other text.';
+const JSON_TEXT_ONLY =
+  'Return only one raw JSON object, with no markdown and no other text.';
+
+/** Highest `max_tokens` every adaptive Claude model accepts. */
+const ANTHROPIC_MAX_OUTPUT = 128_000;
+
 /**
- * Build the `thinking` request parameter for Anthropic models that support
- * adaptive thinking (Opus 4.7+), plus the temperature Anthropic requires
- * when thinking is active. Returns an empty thinking object for every other
- * model so 4.6 and earlier get byte-identical requests to before this feature
- * existed.
+ * The part of a Claude request that depends on the model.
  *
- * Opus 4.7 has deprecated the `temperature` parameter — any non-1 value is
- * rejected with HTTP 400 `temperature is deprecated for this model`. We
- * force temperatureOverride=1 for every 4.7 request (with or without
- * adaptive thinking, with or without jsonMode). Older Anthropic models are
- * unaffected and keep the caller's temperature.
+ * - Older models (4.6 and before) keep the caller's `temperature`; nothing
+ *   else is added.
+ * - Adaptive models refuse `temperature`, so it is left out. With thinking on,
+ *   `output_config.effort` sets how much of `max_tokens` thinking may use;
+ *   without it the visible answer can come out nearly empty.
+ * - Models that always think do so in calls that asked for no thinking too
+ *   (all JSON calls). Those calls get low effort unless the caller set one,
+ *   and extra room, or a small `max_tokens` is used up before the answer.
  */
-function anthropicThinkingParam(model: string, thinking: boolean | undefined, effort: AnthropicEffort | undefined, jsonMode: boolean | undefined): {
-  thinkingExtras:
-    | {
-        thinking: { type: 'adaptive' };
-        output_config: { effort: 'low' | 'medium' | 'high' | 'max' };
-      }
-    | Record<string, never>;
-  temperatureOverride: number | null;
+function anthropicRequestShape(
+  model: string,
+  opts: { maxTokens: number; temperature: number; thinking?: boolean; effort?: AnthropicEffort; jsonMode?: boolean },
+): {
+  max_tokens: number;
+  temperature?: number;
+  thinking?: { type: 'adaptive'; display?: 'summarized' };
+  output_config?: { effort: 'low' | 'medium' | 'high' | 'max' };
 } {
-  // Opus 4.7 only supports `thinking: { type: 'adaptive' }` — `enabled` is
-  // rejected with HTTP 400. Adaptive thinking consumes part of `max_tokens`
-  // for internal reasoning; without `output_config.effort` it defaults to
-  // max effort and can burn most of the budget on thinking, leaving the
-  // visible response tiny (raising the UI Tokens dropdown then produced a
-  // SHORTER answer). The caller-supplied `effort` (UI dropdown, default
-  // 'medium') controls the share thinking can take.
-  //
-  // jsonMode is implemented via forced tool use (tool_choice). Anthropic
-  // rejects `thinking + tool_choice` with HTTP 400
-  // ("Thinking may not be enabled when tool_choice forces tool use."), so
-  // we drop thinking entirely for jsonMode requests — the structured-output
-  // call gets the caller's original temperature (e.g. 0.1 for auto-suggest).
-  // Opus 4.7 / 4.8 deprecate the `temperature` parameter — any value other
-  // than 1 (including omitted/default) returns HTTP 400 "temperature is
-  // deprecated for this model". Force temperatureOverride=1 for every
-  // 4.7/4.8 request, regardless of thinking/jsonMode. Both models support
-  // adaptive thinking only; manual `thinking:{type:'enabled'}` is rejected.
-  // Fable 5 shares the 4.7/4.8 request surface: `temperature` removed (any
-  // value 400s — force 1), adaptive thinking only, effort supported. Its one
-  // extra quirk — an explicit `thinking:{type:'disabled'}` 400s — is moot here
-  // because the non-thinking branch omits `thinking` entirely.
-  // Opus 5 / Sonnet 5 share the same surface — see supportsAdaptiveEffort.
-  const isAdaptiveOpus = supportsAdaptiveEffort(model);
-  if (thinking === true && !jsonMode && isAdaptiveOpus) {
-    // Cast effort to the SDK's narrower union — 'xhigh' is accepted by the
-    // API but not yet in the SDK 0.74.0 type. Runtime-safe.
-    const effortValue = (effort ?? 'medium') as 'low' | 'medium' | 'high' | 'max';
+  if (!supportsAdaptiveEffort(model)) {
+    return { max_tokens: opts.maxTokens, temperature: opts.temperature };
+  }
+  // SDK 0.74.0 does not list 'xhigh' in its type; the API accepts it.
+  const config = (effort: AnthropicEffort) => ({ effort: effort as 'low' | 'medium' | 'high' | 'max' });
+
+  // The caller's limit is for the answer; thinking uses the same limit, so its
+  // room comes on top.
+  const withRoom = (effort: AnthropicEffort) =>
+    Math.max(opts.maxTokens, Math.min(opts.maxTokens + REASONING_ROOM[effort], ANTHROPIC_MAX_OUTPUT));
+
+  if (opts.thinking === true && !opts.jsonMode) {
     return {
-      thinkingExtras: {
-        thinking: { type: 'adaptive' as const },
-        output_config: { effort: effortValue },
-      },
-      temperatureOverride: 1,
+      max_tokens: withRoom(opts.effort ?? 'medium'),
+      // Without `display` these models hide the thinking text, and the
+      // thinking log in the app stays empty.
+      thinking: { type: 'adaptive', display: 'summarized' },
+      output_config: config(opts.effort ?? 'medium'),
     };
   }
-  if (isAdaptiveOpus) {
-    return { thinkingExtras: {}, temperatureOverride: 1 };
+  if (!thinksByDefault(model)) return { max_tokens: opts.maxTokens };
+
+  // JSON calls stay at low unless the user turned thinking on: some have short
+  // time limits.
+  const keepEffort = opts.jsonMode ? opts.thinking === true : opts.thinking !== false;
+  const effort: AnthropicEffort = (keepEffort && opts.effort) || 'low';
+  return {
+    max_tokens: withRoom(effort),
+    output_config: config(effort),
+  };
+}
+
+/** The model declined. Sending the same request again only costs money. */
+export class ModelRefusalError extends Error {
+  constructor(model: string) {
+    super(`${model} declined this request (stop_reason: refusal). Try another model.`);
+    this.name = 'ModelRefusalError';
   }
-  return { thinkingExtras: {}, temperatureOverride: null };
+}
+
+/** A refusal arrives as HTTP 200, so it must be turned into an error here. */
+function assertNotRefused(stopReason: string | null | undefined, model: string): void {
+  if (stopReason === 'refusal') {
+    throw new ModelRefusalError(model);
+  }
 }
 
 /**
@@ -377,7 +400,8 @@ function anthropicThinkingParam(model: string, thinking: boolean | undefined, ef
  * Yields `{type:'token'}` events as text arrives, then a final `{type:'done'}`.
  * Falls back to `completeAI` for providers where streaming fails.
  */
-export async function* streamAI(req: AICompletionRequest): AsyncGenerator<StreamEvent> {
+export async function* streamAI(request: AICompletionRequest): AsyncGenerator<StreamEvent> {
+  const req = { ...request, model: currentModelId(request.provider, request.model) };
   const config = await getConfig();
   const maxTokens = req.maxTokens ?? 2048;
   const temperature = req.temperature ?? 0.3;
@@ -410,6 +434,7 @@ export async function* streamAI(req: AICompletionRequest): AsyncGenerator<Stream
       return;
     }
   } catch (err) {
+    if (err instanceof ModelRefusalError) throw err;
     console.warn(`[streamAI] Streaming failed for ${req.provider}, falling back to completeAI:`, (err as Error).message);
   }
 
@@ -635,7 +660,7 @@ async function* streamWithOpenAICompatible(
   const params = {
     model,
     messages,
-    ...shapeOpenAICompatParams(provider, model, { maxTokens, temperature, effort }),
+    ...shapeOpenAICompatParams(provider, model, { maxTokens, temperature, effort, stream: true }),
     stream: true as const,
     // Force strict JSON output at the API level. OpenAI, Groq, and Grok all
     // honor response_format: { type: 'json_object' } when the prompt also
@@ -718,20 +743,18 @@ async function* streamWithAnthropic(
     content: toContent(m),
   }));
 
-  // Adaptive thinking is Opus-4.7-only; otherwise empty so 4.6 requests
-  // are byte-identical to pre-feature behaviour. When adaptive thinking is
-  // attached, Anthropic requires temperature=1.
-  const { thinkingExtras, temperatureOverride } = anthropicThinkingParam(model, thinking, effort, jsonMode);
-  const effectiveTemperature = temperatureOverride ?? temperature;
-  if (temperatureOverride !== null && temperatureOverride !== temperature) {
-    console.log(`[streamWithAnthropic] adaptive thinking forces temperature=${temperatureOverride} (caller asked ${temperature})`);
-  }
+  const shape = anthropicRequestShape(model, { maxTokens, temperature, thinking, effort, jsonMode });
 
   // Anthropic has no native `response_format: json_object`. For JSON mode we
   // use FORCED TOOL USE — the canonical approach for Claude 4+. We define a
   // permissive single-object tool and set `tool_choice` to require calling it,
   // so the model's output arrives as structured JSON input to the tool rather
   // than free-form text.
+  //
+  // Newer models answer a forced tool call with HTTP 400. They get the same
+  // tool with `tool_choice: auto` plus an instruction to call it. `auto` does
+  // not promise a call, so plain JSON text is accepted too. Without a schema
+  // the tool adds nothing (the prompt describes the shape), so it is left out.
   //
   // (Assistant-message prefill, the older approach, is rejected by Claude 4/4.5:
   //  "This model does not support assistant message prefill.")
@@ -746,33 +769,45 @@ async function* streamWithAnthropic(
       properties: {},
       additionalProperties: true,
     };
-    if (!jsonSchema) {
+    const forced = acceptsForcedTool(model);
+    const useTool = forced || !!jsonSchema;
+    if (!jsonSchema && forced) {
       console.warn('[streamWithAnthropic] jsonMode without jsonSchema — model may emit empty {}. Pass a real schema.');
     }
-    console.log(`[streamWithAnthropic] jsonMode=true, using forced tool use for ${model}`, {
+    console.log(`[streamWithAnthropic] jsonMode=true, ${forced ? 'forced tool use' : useTool ? 'tool use (auto)' : 'JSON text'} for ${model}`, {
       schemaProperties: Object.keys((inputSchema as any).properties ?? {}),
       required: (inputSchema as any).required ?? [],
     });
     const response = await client.messages.create({
       model,
-      max_tokens: maxTokens,
-      temperature: effectiveTemperature,
-      ...(systemMsg ? { system: systemMsg.content } : {}),
+      ...shape,
+      ...(forced
+        ? systemMsg ? { system: systemMsg.content } : {}
+        : { system: [systemMsg?.content, useTool ? CALL_JSON_TOOL : JSON_TEXT_ONLY].filter(Boolean).join('\n\n') }),
       messages: outgoingMessages,
-      tools: [
-        {
-          name: 'emit_json_result',
-          description:
-            'Emit the structured JSON result that matches the schema described in the system prompt. Call this tool exactly once with your output as the tool input.',
-          input_schema: inputSchema as any,
-        },
-      ],
-      tool_choice: { type: 'tool' as const, name: 'emit_json_result' },
+      ...(useTool
+        ? {
+            tools: [
+              {
+                name: 'emit_json_result',
+                description:
+                  'Emit the structured JSON result that matches the schema described in the system prompt. Call this tool exactly once with your output as the tool input.',
+                input_schema: inputSchema as any,
+              },
+            ],
+            tool_choice: forced
+              ? { type: 'tool' as const, name: 'emit_json_result' }
+              : { type: 'auto' as const, disable_parallel_tool_use: true },
+          }
+        : {}),
       stream: true,
-      ...thinkingExtras,
     }, signal ? { signal } : undefined);
 
     let fullContent = '';
+    // Text beside a tool call is not part of the JSON; it counts only when no
+    // tool call came.
+    let plainText = '';
+    let stopReason: string | null = null;
     let batchBuffer = '';
     let inputTokens = 0;
     let outputTokens = 0;
@@ -806,6 +841,13 @@ async function* streamWithAnthropic(
         }
       } else if (
         event.type === 'content_block_delta' &&
+        (event.delta as { type?: string }).type === 'text_delta'
+      ) {
+        const chunk = (event.delta as { text?: string }).text ?? '';
+        plainText += chunk;
+        if (!useTool && chunk) yield { type: 'token', text: chunk };
+      } else if (
+        event.type === 'content_block_delta' &&
         (event.delta as { type?: string }).type === 'thinking_delta'
       ) {
         // Adaptive-thinking reasoning chunks — surface separately so the
@@ -816,6 +858,7 @@ async function* streamWithAnthropic(
         if (chunk) yield { type: 'thinking', text: chunk };
       } else if (event.type === 'message_delta') {
         outputTokens = (event as any).usage?.output_tokens ?? outputTokens;
+        stopReason = (event as any).delta?.stop_reason ?? stopReason;
       } else if (event.type === 'message_start') {
         const u = (event as any).message?.usage;
         inputTokens = u?.input_tokens ?? 0;
@@ -835,8 +878,14 @@ async function* streamWithAnthropic(
     }
 
     if (batchBuffer) yield { type: 'token', text: batchBuffer };
+    assertNotRefused(stopReason, model);
+    if (!fullContent && plainText) {
+      fullContent = plainText;
+      if (useTool) yield { type: 'token', text: plainText };
+    }
 
     console.log(`[streamWithAnthropic] tool-use complete`, {
+      stopReason,
       contentLength: fullContent.length,
       contentPreview: fullContent.slice(0, 200),
     });
@@ -857,12 +906,10 @@ async function* streamWithAnthropic(
   const HEARTBEAT_MS = 10_000;
   const response = await client.messages.create({
     model,
-    max_tokens: maxTokens,
-    temperature: effectiveTemperature,
+    ...shape,
     ...(systemMsg ? { system: systemMsg.content } : {}),
     messages: outgoingMessages,
     stream: true,
-    ...thinkingExtras,
   }, signal ? { signal } : undefined);
 
   let fullContent = '';
@@ -870,6 +917,7 @@ async function* streamWithAnthropic(
   let inputTokens = 0;
   let outputTokens = 0;
   let thinkingChars = 0;
+  let stopReason: string | null = null;
 
   for await (const event of response) {
     const now = Date.now();
@@ -905,6 +953,7 @@ async function* streamWithAnthropic(
       }
     } else if (event.type === 'message_delta') {
       outputTokens = (event as any).usage?.output_tokens ?? outputTokens;
+      stopReason = (event as any).delta?.stop_reason ?? stopReason;
     } else if (event.type === 'message_start') {
       const u = (event as any).message?.usage;
       inputTokens = u?.input_tokens ?? 0;
@@ -925,9 +974,11 @@ async function* streamWithAnthropic(
   }
 
   if (batchBuffer) yield { type: 'token', text: batchBuffer };
+  assertNotRefused(stopReason, model);
 
   console.log('[streamWithAnthropic] stream complete', {
     model,
+    stopReason,
     elapsedSec: Math.round((Date.now() - streamStart) / 1000),
     contentChars: fullContent.length,
     thinkingChars,
@@ -954,7 +1005,8 @@ const OPENAI_COMPATIBLE_BASE_URLS: Partial<Record<AIProviderKey, string>> = {
 /**
  * Send a chat completion request to the specified AI provider.
  */
-export async function completeAI(req: AICompletionRequest): Promise<AICompletionResponse> {
+export async function completeAI(request: AICompletionRequest): Promise<AICompletionResponse> {
+  const req = { ...request, model: currentModelId(request.provider, request.model) };
   const config = await getConfig();
   const maxTokens = req.maxTokens ?? 2048;
   const temperature = req.temperature ?? 0.3;
@@ -1047,7 +1099,7 @@ export async function testApiKey(provider: AIProviderKey, apiKey: string): Promi
       const Anthropic = (await import('@anthropic-ai/sdk')).default;
       const client = new Anthropic({ apiKey });
       await client.messages.create({
-        model: 'claude-haiku-4-5-20251001',
+        model: FAST_MODELS.anthropic,
         max_tokens: 5,
         messages: [{ role: 'user', content: 'hi' }],
       });

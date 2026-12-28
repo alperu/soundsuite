@@ -21,7 +21,7 @@
  * coexist in the table indefinitely.
  */
 
-import { AI_PROVIDERS, AI_PROVIDER_KEYS, type AIProviderKey, type EffortLevel } from '../../ai/models';
+import { AI_PROVIDERS, AI_PROVIDER_KEYS, currentModelId, type AIProviderKey, type EffortLevel } from '../../ai/models';
 import { getConfig, type AppConfig } from '../../db/config';
 import { RESEARCH_TIERS, type PresetV2, type ResearchTier, type TierSettings } from '../research-types';
 
@@ -121,11 +121,12 @@ function validateTierSettings(
       if (typeof raw.model !== 'string' || !raw.model.trim()) {
         errors.push(`routing.${tier}.model must be a non-empty string`);
         bad = true;
-      } else if (!isCatalogModel(raw.provider, raw.model)) {
+      } else if (!isCatalogModel(raw.provider, currentModelId(raw.provider, raw.model))) {
         errors.push(`routing.${tier}.model "${raw.model}" is not in the ${raw.provider} catalog`);
         bad = true;
       } else {
-        out.model = raw.model;
+        // A preset saved before a model left the catalog must stay readable.
+        out.model = currentModelId(raw.provider, raw.model);
       }
     }
   }
@@ -196,8 +197,10 @@ export function validatePresetShape(input: unknown): ValidatePresetResult {
   if (input.provider !== undefined && typeof input.provider === 'string') {
     if (!isProviderKey(input.provider)) {
       errors.push(`preset.provider must be one of ${AI_PROVIDER_KEYS.join(', ')}`);
-    } else if (typeof input.model === 'string' && input.model && !isCatalogModel(input.provider, input.model)) {
-      errors.push(`preset.model "${input.model}" is not in the ${input.provider} catalog`);
+    } else if (typeof input.model === 'string' && input.model) {
+      const model = currentModelId(input.provider, input.model);
+      if (isCatalogModel(input.provider, model)) out.model = model;
+      else errors.push(`preset.model "${input.model}" is not in the ${input.provider} catalog`);
     }
   }
   if (input.effort !== undefined && input.effort !== null) {
@@ -315,7 +318,13 @@ export function upgradePresetV1(name: string, settings: unknown): PresetV2 {
 
   if (isProviderKey(src.provider)) {
     const base: TierSettings = { provider: src.provider };
-    if (typeof src.model === 'string' && src.model && isCatalogModel(src.provider, src.model)) base.model = src.model;
+    if (typeof src.model === 'string' && src.model) {
+      const model = currentModelId(src.provider, src.model);
+      if (isCatalogModel(src.provider, model)) {
+        base.model = model;
+        out.model = model;
+      }
+    }
     if (isEffort(src.effort)) base.effort = src.effort;
     if (typeof src.thinking === 'boolean') base.thinking = src.thinking;
     if (isPositiveInt(src.maxTokens)) base.maxTokens = src.maxTokens;

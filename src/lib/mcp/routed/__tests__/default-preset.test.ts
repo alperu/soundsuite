@@ -16,9 +16,9 @@ const mockedSave = savePreset as jest.MockedFunction<typeof savePreset>;
 
 const cloudRouting = {
   fast: { provider: 'ollama', model: 'local-9b' },
-  deep: { provider: 'anthropic', model: 'claude-sonnet-5', effort: 'medium' as const, thinking: true },
-  'deep-report': { provider: 'anthropic', model: 'claude-sonnet-5', effort: 'medium' as const, thinking: true, multiPass: true },
-  'deep-rlm': { provider: 'anthropic', model: 'claude-sonnet-5', effort: 'medium' as const, thinking: true, useRlm: true, rlmMaxRounds: 4 },
+  deep: { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'medium' as const, thinking: true },
+  'deep-report': { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'medium' as const, thinking: true, multiPass: true },
+  'deep-rlm': { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'medium' as const, thinking: true, useRlm: true, rlmMaxRounds: 4 },
 };
 
 function stored(id = DEFAULT_PRESET_ID) {

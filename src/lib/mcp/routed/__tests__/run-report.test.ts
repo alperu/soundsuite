@@ -12,16 +12,16 @@ jest.mock('../../../db/prisma', () => ({
   },
 }));
 jest.mock('../../tools/ai-helper', () => ({
-  DEFAULT_MODELS: { ollama: 'qwen2.5:14b', groq: 'g', openai: 'gpt-5.6-terra', anthropic: 'claude-sonnet-5', gemini: 'gm', grok: 'grok-4.5' },
+  DEFAULT_MODELS: { ollama: 'qwen2.5:14b', groq: 'g', openai: 'gpt-6.2-sol', anthropic: 'claude-sonnet-5-6', gemini: 'gm', grok: 'grok-4.7' },
   getAvailableProvider: jest.fn(),
 }));
 jest.mock('../../routing-defaults', () => ({
   getDefaultRoutingInfo: jest.fn().mockResolvedValue({ routing: {}, source: 'code:ollama-only', notes: [] }),
   getDefaultRouting: jest.fn().mockResolvedValue({
     fast: { provider: 'ollama', model: 'qwen2.5:14b' },
-    deep: { provider: 'anthropic', model: 'claude-sonnet-5', effort: 'medium', thinking: true },
-    'deep-report': { provider: 'anthropic', model: 'claude-sonnet-5', effort: 'medium', thinking: true, multiPass: true },
-    'deep-rlm': { provider: 'anthropic', model: 'claude-sonnet-5', effort: 'medium', thinking: true, useRlm: true, rlmMaxRounds: 4 },
+    deep: { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'medium', thinking: true },
+    'deep-report': { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'medium', thinking: true, multiPass: true },
+    'deep-rlm': { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'medium', thinking: true, useRlm: true, rlmMaxRounds: 4 },
   }),
 }));
 jest.mock('../../../search/deep-search', () => ({ deepSearch: jest.fn() }));
@@ -61,7 +61,7 @@ function fakeResult(overrides: Partial<DeepSearchResult> = {}): DeepSearchResult
     subQueries: ['q1', 'q2'],
     intent: 'synthetic',
     searchStats: { totalRetrieved: 30, uniqueAfterDedup: 20, finalAfterRerank: 3, subQueryCount: 2 },
-    model: 'claude-sonnet-5',
+    model: 'claude-sonnet-5-6',
     provider: 'anthropic',
     ...overrides,
   };
@@ -101,24 +101,24 @@ describe('runReport', () => {
     expect(result.report).toContain('Synthetic report body');
     expect(result.routing).toMatchObject({
       requested: 'deep', mode: 'deep', reason: 'explicit', confidence: 1,
-      resolved: { provider: 'anthropic', model: 'claude-sonnet-5', effort: 'medium', thinking: true },
+      resolved: { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'medium', thinking: true },
     });
     expect(result.evidence).toHaveLength(3);
     expect(result.evidence[0]).toMatchObject({ documentId: 'doc-A', source: 'retrieval', hits: 1 });
     expect(result.subQueries).toEqual(['q1', 'q2']);
     expect(result.stats).toMatchObject({ retrievals: 30, chunksFused: 20, rerankPool: 3 });
     expect(result.stats.phases).toHaveProperty('decomposing');
-    expect(result.cost).toMatchObject({ provider: 'anthropic', model: 'claude-sonnet-5', estimated: true });
+    expect(result.cost).toMatchObject({ provider: 'anthropic', model: 'claude-sonnet-5-6', estimated: true });
     expect(result.cost.inputTokens).toBeGreaterThan(0);
     expect(result.cost.outputTokens).toBeGreaterThan(0);
     expect(result.provenance).toEqual({ documentIdsSent: ['doc-A', 'doc-B'], provider: 'anthropic' });
     expect(result.modelsUsed).toEqual({
-      decompose: 'claude-sonnet-5', rerank: 'n/a', rlm: 'n/a', outline: 'n/a', synthesis: 'claude-sonnet-5',
+      decompose: 'claude-sonnet-5-6', rerank: 'n/a', rlm: 'n/a', outline: 'n/a', synthesis: 'claude-sonnet-5-6',
     });
 
     // deepSearch received the resolved tier settings
     const passed = mockedDeepSearch.mock.calls[0][2]!;
-    expect(passed).toMatchObject({ provider: 'anthropic', model: 'claude-sonnet-5', effort: 'medium', thinking: true });
+    expect(passed).toMatchObject({ provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'medium', thinking: true });
     expect(passed.multiPass).toBeUndefined();
   });
 
@@ -129,9 +129,9 @@ describe('runReport', () => {
 
     expect(createLog).toHaveBeenCalledTimes(1);
     const data = createLog.mock.calls[0][0].data;
-    expect(data).toMatchObject({ action: 'mcp-routed-call', logType: 'mcp-routed', status: 'completed', caseId: 'case-1', target: 'anthropic/claude-sonnet-5' });
+    expect(data).toMatchObject({ action: 'mcp-routed-call', logType: 'mcp-routed', status: 'completed', caseId: 'case-1', target: 'anthropic/claude-sonnet-5-6' });
     const detail = JSON.parse(data.detail);
-    expect(detail).toMatchObject({ tier: 'fast', provider: 'anthropic', model: 'claude-sonnet-5', documentIdsSent: ['doc-A', 'doc-B'], documentCount: 2, sessionId: 'sess-2', tokensEstimated: true });
+    expect(detail).toMatchObject({ tier: 'fast', provider: 'anthropic', model: 'claude-sonnet-5-6', documentIdsSent: ['doc-A', 'doc-B'], documentCount: 2, sessionId: 'sess-2', tokensEstimated: true });
     expect(typeof detail.ms).toBe('number');
     expect(data.detail).not.toContain('fence line');
     expect(data.detail).not.toContain('synthetic passage');
@@ -146,17 +146,17 @@ describe('runReport', () => {
   });
 
   it('applies the session-active temp preset and reports presetUsed', async () => {
-    mockedDeepSearch.mockResolvedValue(fakeResult({ model: 'claude-opus-5' }));
-    const handle = defineTemp({ version: 2, name: 'opus-deep', routing: { deep: { provider: 'anthropic', model: 'claude-opus-5', effort: 'high' } } });
+    mockedDeepSearch.mockResolvedValue(fakeResult({ model: 'claude-opus-5-5' }));
+    const handle = defineTemp({ version: 2, name: 'opus-deep', routing: { deep: { provider: 'anthropic', model: 'claude-opus-5-5', effort: 'high' } } });
     await setActive('sess-3', handle);
 
     const plan = await planReport(QUERY, { sessionId: 'sess-3', mode: 'deep' });
     expect(plan.presetUsed).toBe('opus-deep');
-    expect(plan.resolved).toMatchObject({ model: 'claude-opus-5', effort: 'high', thinking: true });
+    expect(plan.resolved).toMatchObject({ model: 'claude-opus-5-5', effort: 'high', thinking: true });
 
     const result = await runReport(QUERY, registry, { profile: 'routed', sessionId: 'sess-3', mode: 'deep' });
     expect(result.routing.presetUsed).toBe('opus-deep');
-    expect(mockedDeepSearch.mock.calls[0][2]).toMatchObject({ model: 'claude-opus-5', effort: 'high' });
+    expect(mockedDeepSearch.mock.calls[0][2]).toMatchObject({ model: 'claude-opus-5-5', effort: 'high' });
   });
 
   it('refuses a non-routed profile and an empty query', async () => {

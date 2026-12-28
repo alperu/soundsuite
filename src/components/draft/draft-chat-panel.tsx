@@ -10,7 +10,7 @@ import remarkGfm from 'remark-gfm';
 const REMARK_PLUGINS = [remarkGfm];
 import { useDraftStream } from '@/hooks/use-draft-stream';
 import { useDraftSuggestions } from '@/hooks/use-draft-suggestions';
-import { AI_PROVIDERS, AI_PROVIDER_KEYS, getModelCaps, type AIProviderKey, type AIModelDef, type EffortLevel } from '@/lib/ai/models';
+import { AI_PROVIDERS, AI_PROVIDER_KEYS, DEFAULT_MODELS, catalogModelId, getModelCaps, type AIProviderKey, type AIModelDef, type EffortLevel } from '@/lib/ai/models';
 import { AIThinkingLog, type AIProgressEntry } from '@/components/search/ai-thinking-log';
 import DraftVersionHistory from '@/components/draft/draft-version-history';
 import { DraftChatHistory } from '@/components/draft/draft-chat-history';
@@ -459,8 +459,9 @@ export default function DraftChatPanel({
 
   const handleProviderChange = useCallback((key: string) => {
     setProvider(key);
-    const models = getModels(key, ollamaModels);
-    setModel(models[0]?.id ?? '');
+    setModel(key === 'ollama'
+      ? getModels(key, ollamaModels)[0]?.id ?? ''
+      : DEFAULT_MODELS[key as AIProviderKey] ?? '');
   }, [ollamaModels, setProvider, setModel]);
 
   // ---------------------------------------------------------------------------
@@ -894,8 +895,10 @@ export default function DraftChatPanel({
 
   // Computed
   const models = getModels(provider, ollamaModels);
-  // Ensure model is valid for the current provider — fallback to first available
-  const effectiveModel = (model && models.some(m => m.id === model)) ? model : (models[0]?.id || model || '');
+  // Ensure model is valid for the current provider (same rule as the server)
+  const effectiveModel = provider !== 'ollama' && AI_PROVIDER_KEYS.includes(provider as AIProviderKey)
+    ? catalogModelId(provider as AIProviderKey, model)
+    : (model && models.some(m => m.id === model)) ? model : (models[0]?.id || model || '');
   const streamingText = deepSearch ? deepStreamingAnswer : tokens;
   const currentError = deepSearch ? deepError : error;
   const hasThinkingEntries = progressLog.length > 0;
@@ -1013,7 +1016,7 @@ export default function DraftChatPanel({
                 ))}
               </select>
               <select
-                value={model}
+                value={provider === 'ollama' ? model : effectiveModel}
                 onChange={e => setModel(e.target.value)}
                 disabled={!provider}
                 className="flex-1 px-1.5 py-1 text-xs border border-gray-200 rounded bg-white disabled:bg-gray-50 focus:outline-none focus:ring-1 focus:ring-blue-400 truncate"

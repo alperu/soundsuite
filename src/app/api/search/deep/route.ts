@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { AIProviderKey, AI_PROVIDERS, AI_PROVIDER_KEYS } from '@/lib/ai/models';
+import { AIProviderKey, AI_PROVIDERS, AI_PROVIDER_KEYS, currentModelId } from '@/lib/ai/models';
 import { getToolRegistry } from '@/lib/mcp/get-tool-registry';
 import { deepSearch, DeepSearchProgress, ConversationTurn } from '@/lib/search/deep-search';
 import { pickProvenance } from '@/lib/search/chunk-provenance';
@@ -32,7 +32,7 @@ export async function POST(request: NextRequest) {
     if (denied) return denied;
 
     const body = await request.json();
-    const { query, provider, model, caseId, chatId, history, workflowIds, thinking, maxTokens, effort, multiPass, useRlm, rlmMaxRounds, whereClauses } = body as {
+    const { query, provider, model: requestedModel, caseId, chatId, history, workflowIds, thinking, maxTokens, effort, multiPass, useRlm, rlmMaxRounds, whereClauses } = body as {
       query: string;
       provider: string;
       model: string;
@@ -60,6 +60,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid provider' }, { status: 400 });
     }
 
+    // An old saved id becomes the model that took its place
+    const model = currentModelId(provider, requestedModel);
     const providerDef = AI_PROVIDERS[provider as AIProviderKey];
     if (provider !== 'ollama' && (!model || !providerDef.models.some(m => m.id === model))) {
       return NextResponse.json({ error: 'Invalid model' }, { status: 400 });

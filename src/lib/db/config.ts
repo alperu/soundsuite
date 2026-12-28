@@ -9,6 +9,7 @@
 
 import { prisma } from './prisma';
 import { clampWorkerCount } from '@/lib/openrouter/pool-settings';
+import { currentModelId } from '@/lib/ai/models';
 
 export interface AppConfig {
   embeddingProvider: 'transformers' | 'openai' | 'claude' | 'ollama' | 'openrouter';
@@ -297,6 +298,11 @@ export interface ModelDownloadInfo {
   errorMessage?: string;
 }
 
+/** A saved cloud model that left the catalog reads as its replacement. */
+function currentSavedModel(provider: string | undefined, model: string | undefined): string | undefined {
+  return provider && model ? currentModelId(provider, model) : model;
+}
+
 /**
  * Get the current application configuration
  */
@@ -360,11 +366,11 @@ export async function getConfig(): Promise<AppConfig> {
       : undefined,
     // AI Services selection
     aiPrimaryProvider: configMap.get('ai.primaryProvider'),
-    aiPrimaryModel: configMap.get('ai.primaryModel'),
+    aiPrimaryModel: currentSavedModel(configMap.get('ai.primaryProvider'), configMap.get('ai.primaryModel')),
     cacheTtl: (configMap.get('ai.cacheTtl') as '5m' | '1h' | undefined) || '1h',
     aiFallbackEnabled: configMap.get('ai.fallbackEnabled') === 'true',
     aiFallbackProvider: configMap.get('ai.fallbackProvider'),
-    aiFallbackModel: configMap.get('ai.fallbackModel'),
+    aiFallbackModel: currentSavedModel(configMap.get('ai.fallbackProvider'), configMap.get('ai.fallbackModel')),
     enableDocumentSummary: configMap.get('embedding.enableDocumentSummary') !== 'false',
     workerPoolSize: parseInt(configMap.get('workers.poolSize') || process.env.WORKER_POOL_SIZE || '20', 10),
     minUiWorkers: parseInt(configMap.get('workers.minUi') || process.env.MIN_UI_WORKERS || '3', 10),

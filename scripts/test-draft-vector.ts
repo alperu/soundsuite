@@ -198,8 +198,8 @@ async function main() {
     let model = config.ollamaCompletionModel || 'llama3.2';
 
     // Try to find any configured provider
-    if (config.claudeApiKey) { provider = 'anthropic'; model = 'claude-sonnet-4-5-20250514'; }
-    else if (config.openaiApiKey) { provider = 'openai'; model = 'gpt-4o-mini'; }
+    if (config.claudeApiKey) { provider = 'anthropic'; model = 'claude-sonnet-5-6'; }
+    else if (config.openaiApiKey) { provider = 'openai'; model = 'gpt-6-luna'; }
 
     log('🤖', `Using ${provider}/${model}`);
 

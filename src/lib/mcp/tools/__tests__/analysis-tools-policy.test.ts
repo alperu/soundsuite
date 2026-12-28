@@ -78,7 +78,7 @@ describe('local profile refuses cloud providers', () => {
     '%s: an explicit cloud provider is rejected with POLICY_VIOLATION',
     async (_name, tool, params) => {
       const { context } = makeHarness({
-        overlay: { profile: 'local', aiProvider: 'anthropic', aiModel: 'claude-sonnet-5' },
+        overlay: { profile: 'local', aiProvider: 'anthropic', aiModel: 'claude-sonnet-5-6' },
       });
 
       const out = await tool.execute(params, context, CONFIG);
@@ -126,7 +126,7 @@ describe('local profile refuses cloud providers', () => {
 describe('routed profile passes the requested provider through', () => {
   it.each(LLM_TOOLS)('%s: a cloud provider is allowed under routed', async (_name, tool, params) => {
     const { context } = makeHarness({
-      overlay: { profile: 'routed', aiProvider: 'anthropic', aiModel: 'claude-sonnet-5' },
+      overlay: { profile: 'routed', aiProvider: 'anthropic', aiModel: 'claude-sonnet-5-6' },
     });
 
     const out = await tool.execute(params, context, CONFIG);
@@ -134,7 +134,7 @@ describe('routed profile passes the requested provider through', () => {
     expect(out.errorCode).not.toBe('POLICY_VIOLATION');
     expect(ai).toHaveBeenCalledTimes(1);
     expect(ai.mock.calls[0][0].provider).toBe('anthropic');
-    expect(ai.mock.calls[0][0].model).toBe('claude-sonnet-5');
+    expect(ai.mock.calls[0][0].model).toBe('claude-sonnet-5-6');
   });
 });
 
@@ -153,7 +153,7 @@ describe('policy surface', () => {
     // reaches a tool without the registry escapes the policy entirely.
     // Hardening ai-helper to refuse an absent profile is a legitimate privacy
     // change; it should update this test rather than be read as a regression.
-    const { context } = makeHarness({ overlay: { aiProvider: 'anthropic', aiModel: 'claude-sonnet-5' } });
+    const { context } = makeHarness({ overlay: { aiProvider: 'anthropic', aiModel: 'claude-sonnet-5-6' } });
 
     const out = await new DetectContradictionsTool().execute({ caseId: 'case-1' }, context, CONFIG);
 
@@ -162,7 +162,7 @@ describe('policy surface', () => {
   });
 
   it('the refusal message names the remedy (register the routed profile)', async () => {
-    const { context } = makeHarness({ overlay: { profile: 'local', aiProvider: 'openai', aiModel: 'gpt-5.6-terra' } });
+    const { context } = makeHarness({ overlay: { profile: 'local', aiProvider: 'openai', aiModel: 'gpt-6.2-sol' } });
 
     const out = await new DetectPrivilegeTool().execute({ documentId: 'doc-1' }, context, CONFIG);
 

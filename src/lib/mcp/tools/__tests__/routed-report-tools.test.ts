@@ -12,16 +12,16 @@ jest.mock('../../../db/prisma', () => ({
   },
 }));
 jest.mock('../ai-helper', () => ({
-  DEFAULT_MODELS: { ollama: 'qwen2.5:14b', groq: 'g', openai: 'gpt-5.6-terra', anthropic: 'claude-sonnet-5', gemini: 'gm', grok: 'grok-4.5' },
+  DEFAULT_MODELS: { ollama: 'qwen2.5:14b', groq: 'g', openai: 'gpt-6.2-sol', anthropic: 'claude-sonnet-5-6', gemini: 'gm', grok: 'grok-4.7' },
   getAvailableProvider: jest.fn(),
 }));
 jest.mock('../../routing-defaults', () => ({
   getDefaultRoutingInfo: jest.fn().mockResolvedValue({ routing: {}, source: 'code:ollama-only', notes: [] }),
   getDefaultRouting: jest.fn().mockResolvedValue({
     fast: { provider: 'ollama', model: 'qwen2.5:14b' },
-    deep: { provider: 'anthropic', model: 'claude-sonnet-5', effort: 'medium', thinking: true },
-    'deep-report': { provider: 'anthropic', model: 'claude-sonnet-5', effort: 'medium', thinking: true, multiPass: true },
-    'deep-rlm': { provider: 'anthropic', model: 'claude-sonnet-5', effort: 'medium', thinking: true, useRlm: true, rlmMaxRounds: 4 },
+    deep: { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'medium', thinking: true },
+    'deep-report': { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'medium', thinking: true, multiPass: true },
+    'deep-rlm': { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'medium', thinking: true, useRlm: true, rlmMaxRounds: 4 },
   }),
 }));
 jest.mock('../../../search/deep-search', () => ({ deepSearch: jest.fn() }));
@@ -51,7 +51,7 @@ function fakeResult(): DeepSearchResult {
     subQueries: ['q'],
     intent: 'x',
     searchStats: { totalRetrieved: 5, uniqueAfterDedup: 4, finalAfterRerank: 1, subQueryCount: 1 },
-    model: 'claude-sonnet-5',
+    model: 'claude-sonnet-5-6',
     provider: 'anthropic',
   };
 }
@@ -106,7 +106,7 @@ describe('research_report', () => {
     expect(status.success).toBe(true);
     expect((status.data as ResearchJobStatusView).status).toBe('running');
     // the job stamped the planned provider/model as an early cost row
-    expect((status.data as ResearchJobStatusView).cost).toMatchObject({ provider: 'anthropic', model: 'claude-sonnet-5' });
+    expect((status.data as ResearchJobStatusView).cost).toMatchObject({ provider: 'anthropic', model: 'claude-sonnet-5-6' });
 
     release();
     await flush(); await flush();

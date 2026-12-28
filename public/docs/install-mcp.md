@@ -393,9 +393,9 @@ A **PresetV2** is the settings blob stored on a saved search preset. The MCP sur
   "name": "synthetic-example",
   "routing": {
     "fast":        { "provider": "ollama" },
-    "deep":        { "provider": "anthropic", "model": "claude-sonnet-5", "effort": "medium", "thinking": true },
-    "deep-report": { "provider": "anthropic", "model": "claude-opus-5", "effort": "high", "multiPass": true, "maxTokens": 16000 },
-    "deep-rlm":    { "provider": "anthropic", "model": "claude-opus-5", "effort": "high", "useRlm": true, "rlmMaxRounds": 4 }
+    "deep":        { "provider": "anthropic", "model": "claude-sonnet-5-6", "effort": "medium", "thinking": true },
+    "deep-report": { "provider": "anthropic", "model": "claude-opus-5-5", "effort": "high", "multiPass": true, "maxTokens": 16000 },
+    "deep-rlm":    { "provider": "anthropic", "model": "claude-opus-5-5", "effort": "high", "useRlm": true, "rlmMaxRounds": 4 }
   },
   "retrieval": {
     "rerankPoolSize": 150,

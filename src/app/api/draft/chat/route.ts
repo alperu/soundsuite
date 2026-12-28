@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { streamAI } from '@/lib/ai/ai-provider';
-import { AIProviderKey, AI_PROVIDER_KEYS, AI_PROVIDERS } from '@/lib/ai/models';
+import { AIProviderKey, AI_PROVIDER_KEYS, catalogModelId } from '@/lib/ai/models';
 import {
   getDraftChatSystemPrompt,
   getAppealBriefPrompt,
@@ -116,16 +116,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid provider' }, { status: 400 });
     }
 
-    // Relax model validation for Ollama (arbitrary models) — match search/ai behavior
-    const providerDef = AI_PROVIDERS[provider as AIProviderKey];
-    if (provider !== 'ollama' && model && !providerDef.models.some(m => m.id === model)) {
-      // Auto-fallback to first model instead of erroring
-      const fallbackModel = providerDef.models[0]?.id;
-      if (fallbackModel) {
-        (body as any).model = fallbackModel;
-      }
-    }
-    const effectiveModel = (body as any).model || model || providerDef.models[0]?.id || '';
+    // An old id becomes its replacement; an unknown id, the provider's default
+    const effectiveModel = catalogModelId(provider as AIProviderKey, model);
+    (body as any).model = effectiveModel;
 
     if (!documentContent) {
       return NextResponse.json({ error: 'documentContent is required' }, { status: 400 });
@@ -778,7 +771,7 @@ export async function POST(request: NextRequest) {
 
           messages.push({ role: 'user', content: query.trim() });
 
-          send({ type: 'progress', message: `Generating with ${provider}/${model}...` });
+          send({ type: 'progress', message: `Generating with ${provider}/${effectiveModel}...` });
 
           let fullContent = '';
 

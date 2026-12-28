@@ -159,21 +159,21 @@ export const OPENROUTER_RERANK_MODELS: OpenRouterRerankModel[] = [
  * curated shortlist surfaced as sensible defaults.
  */
 export const OPENROUTER_CHAT_MODELS: OpenRouterChatModel[] = [
-  // DeepSeek — v4-flash is the price/context standout: 1.3M context at $0.04/M.
+  // DeepSeek — v4-flash is the price/context standout: 1M context at $0.09/M.
   {
     id: 'deepseek/deepseek-v4-flash',
     label: 'DeepSeek V4 Flash',
     contextTokens: 1_048_576,
-    priceInPerM: 0.089,
-    priceOutPerM: 0.177,
+    priceInPerM: 0.09,
+    priceOutPerM: 0.18,
     goodForSearch: true,
   },
   {
     id: 'deepseek/deepseek-v4-flash-0731',
     label: 'DeepSeek V4 Flash (07-31)',
-    contextTokens: 1_310_720,
+    contextTokens: 1_048_576,
     priceInPerM: 0.06,
-    priceOutPerM: 0.12,
+    priceOutPerM: 0.18,
     goodForSearch: true,
   },
   {
@@ -211,8 +211,8 @@ export const OPENROUTER_CHAT_MODELS: OpenRouterChatModel[] = [
     id: 'moonshotai/kimi-k3',
     label: 'MoonshotAI Kimi K3',
     contextTokens: 1_048_576,
-    priceInPerM: 2.648,
-    priceOutPerM: 13.283,
+    priceInPerM: 3,
+    priceOutPerM: 15.9,
     goodForSearch: true,
     vision: true,
   },
@@ -229,8 +229,8 @@ export const OPENROUTER_CHAT_MODELS: OpenRouterChatModel[] = [
     id: 'qwen/qwen3-vl-8b-instruct',
     label: 'Qwen3 VL 8B Instruct',
     contextTokens: 262_144,
-    priceInPerM: 0.117,
-    priceOutPerM: 0.455,
+    priceInPerM: 0.25,
+    priceOutPerM: 0.75,
     vision: true,
   },
 ];

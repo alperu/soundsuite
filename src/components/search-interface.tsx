@@ -7,7 +7,7 @@ import { classifyQueryComplexity } from '@/lib/search/query-router';
 import { segmentChipsAndIntents } from '@/lib/search/chip-segments';
 import { aiSearchRunner } from '@/lib/search/ai-search-runner';
 import { useRouter } from 'next/navigation';
-import { AI_PROVIDERS, AI_PROVIDER_KEYS, AIProviderKey, AIModelDef, getModelCaps, clampEffort, type EffortLevel } from '@/lib/ai/models';
+import { AI_PROVIDERS, AI_PROVIDER_KEYS, AIProviderKey, AIModelDef, DEFAULT_MODELS, catalogModelId, currentModelId, getModelCaps, clampEffort, type EffortLevel } from '@/lib/ai/models';
 import { getPreference, setPreference } from '@/lib/indexed-db';
 import { usePersistedState } from '@/hooks/use-persisted-state';
 import { SearchableCombo } from './searchable-combo';
@@ -264,6 +264,15 @@ const CATEGORY_ORDER = ['search', 'contradiction', 'argument', 'timeline', 'enti
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** Saved compare choices, each with a model the server accepts today. */
+function currentCompareSelections(saved: [string, string][]): Map<string, string> {
+  return new Map(
+    saved
+      .filter(([p]) => p in AI_PROVIDERS)
+      .map(([p, m]) => [p, p === 'ollama' ? m : catalogModelId(p as AIProviderKey, m)]),
+  );
+}
 
 function getModels(
   providerKey: string,
@@ -1249,7 +1258,7 @@ export default function SearchInterface({
   const compareInitialized = useRef(false);
   useEffect(() => {
     getPreference<[string, string][]>('search.compareSelections').then(stored => {
-      if (stored !== null) setCompareSelections(new Map(stored));
+      if (stored !== null) setCompareSelections(currentCompareSelections(stored));
       compareInitialized.current = true;
     }).catch(() => { compareInitialized.current = true; });
   }, []);
@@ -1425,9 +1434,9 @@ const [hoverChip, setHoverChip] = useState<{ expression: string; displayName: st
   }, [configuredProviders.ollama]);
 
   // Auto-adjust settings to the selected model. Two jobs:
-  // 1. A persisted model that fell out of the catalog (e.g. gpt-5 after the
-  //    5.6 refresh) would fail the server allow-list — fall back to the
-  //    provider's first model. Ollama has its own availability check above.
+  // 1. A persisted model that fell out of the catalog would fail the server
+  //    allow-list — move to its replacement, or to the provider's default.
+  //    Ollama has its own availability check above.
   // 2. Clamp effort to what the model supports (e.g. persisted 'max' on a
   //    model that tops out at 'xhigh' → 'xhigh') so a stale persisted setting
   //    never produces an invalid request or a dead selector.
@@ -1435,7 +1444,7 @@ const [hoverChip, setHoverChip] = useState<{ expression: string; displayName: st
     if (aiProvider !== 'ollama') {
       const models = AI_PROVIDERS[aiProvider as AIProviderKey]?.models ?? [];
       if (models.length > 0 && aiModel && !models.some(m => m.id === aiModel)) {
-        setAiModel(models[0].id);
+        setAiModel(catalogModelId(aiProvider as AIProviderKey, aiModel));
         return; // effect re-runs with the corrected model
       }
     }
@@ -1456,7 +1465,7 @@ const [hoverChip, setHoverChip] = useState<{ expression: string; displayName: st
     if (key === 'ollama' && ollamaDefaultModel && models.some(m => m.id === ollamaDefaultModel)) {
       setAiModel(ollamaDefaultModel);
     } else {
-      setAiModel(models[0]?.id ?? '');
+      setAiModel(key === 'ollama' ? models[0]?.id ?? '' : DEFAULT_MODELS[key as AIProviderKey] ?? '');
     }
   };
 
@@ -1475,9 +1484,11 @@ const [hoverChip, setHoverChip] = useState<{ expression: string; displayName: st
       if (next.has(key)) next.delete(key);
       else {
         const models = getModels(key, ollamaCompletionModel, ollamaModels);
-        const defaultId = key === 'ollama' && ollamaDefaultModel && models.some(m => m.id === ollamaDefaultModel)
-          ? ollamaDefaultModel
-          : models[0]?.id ?? '';
+        const defaultId = key !== 'ollama'
+          ? DEFAULT_MODELS[key as AIProviderKey] ?? ''
+          : ollamaDefaultModel && models.some(m => m.id === ollamaDefaultModel)
+            ? ollamaDefaultModel
+            : models[0]?.id ?? '';
         next.set(key, defaultId);
       }
       return next;
@@ -2009,16 +2020,19 @@ const [hoverChip, setHoverChip] = useState<{ expression: string; displayName: st
     const s = p.settings;
     // NEVER route through handleProviderChange — it overwrites the model with
     // the provider's first entry, silently discarding the preset's model.
+    const model = currentModelId(s.provider, s.model);
     setAiProvider(s.provider);
-    setAiModel(s.model);
+    setAiModel(model);
     setSearchAuto(s.auto);
     setUseRlm(s.rlm);
     setThinkingMode(s.thinking);
     setMultiPass(s.multiPass);
     setMaxTokens(s.maxTokens);
-    const caps = getModelCaps(s.provider as AIProviderKey, s.model);
+    const caps = getModelCaps(s.provider as AIProviderKey, model);
     setEffort(caps.effort && !caps.effort.includes(s.effort) ? clampEffort(s.effort, caps.effort) : s.effort);
-    if (s.compare && s.compareSelections) setCompareSelections(new Map(s.compareSelections));
+    if (s.compare && s.compareSelections) {
+      setCompareSelections(currentCompareSelections(s.compareSelections));
+    }
     // Deep/Compare navigate like the toggles do — the conversation survives
     // the remount (module-scoped session id + runner rehydration).
     if (s.deep !== deepSearchMode || s.compare !== compareMode) {
@@ -2045,10 +2059,14 @@ const [hoverChip, setHoverChip] = useState<{ expression: string; displayName: st
   const activePreset = presets.find(p => p.id === activePresetId) || null;
   const activePresetDirty = !!activePreset && (() => {
     const s = activePreset.settings;
-    return s.provider !== aiProvider || s.model !== aiModel || s.auto !== searchAuto
+    const model = currentModelId(s.provider, s.model);
+    // The same clamp as applyPreset, or a clamped effort always reads as a change
+    const allowed = getModelCaps(s.provider as AIProviderKey, model).effort;
+    const presetEffort = allowed ? clampEffort(s.effort, allowed) : s.effort;
+    return s.provider !== aiProvider || model !== aiModel || s.auto !== searchAuto
       || s.deep !== deepSearchMode || s.rlm !== useRlm || s.compare !== compareMode
       || s.thinking !== thinkingMode || s.multiPass !== multiPass
-      || s.maxTokens !== maxTokens || s.effort !== effort;
+      || s.maxTokens !== maxTokens || presetEffort !== effort;
   })();
 
   // Monotonic token so a slow in-flight load can't clobber a newer one when the

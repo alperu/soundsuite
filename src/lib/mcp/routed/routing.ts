@@ -13,6 +13,7 @@
 import {
   AI_PROVIDER_KEYS,
   clampEffort,
+  currentModelId,
   getModelCaps,
   type AIProviderKey,
   type EffortLevel,
@@ -115,6 +116,11 @@ export function resolveTierSettings(tier: ResearchTier, input: ResolveTierInput)
 
   // --- model --------------------------------------------------------------
   let model = acc.model;
+  if (model && currentModelId(provider, model) !== model) {
+    const next = currentModelId(provider, model);
+    clamps.push(`model "${model}" left the ${provider} catalog → ${next}`);
+    model = next;
+  }
   if (model && !isCatalogModel(provider, model)) {
     clamps.push(`model "${model}" is not in the ${provider} catalog → ${DEFAULT_MODELS[provider]}`);
     model = undefined;

@@ -9,7 +9,7 @@
 
 import { callLLM, callLLMJson, buildContext, getAvailableProvider } from '../mcp/tools/ai-helper';
 import { streamAI } from '../ai/ai-provider';
-import { supportsAdaptiveEffort, type AIProviderKey } from '../ai/models';
+import { getModelCaps, supportsAdaptiveEffort, type AIProviderKey } from '../ai/models';
 import { rerank, RerankableResult, type RerankOutcome, type RerankSkipReason } from './reranker';
 import { getConfig } from '../db/config';
 import type { ToolRegistry } from '../mcp/tool-registry';
@@ -1101,6 +1101,13 @@ function isAdaptiveThinkingModel(model: string | undefined): boolean {
   return supportsAdaptiveEffort(model);
 }
 
+/** Models whose reasoning can use the whole output limit and leave no answer.
+ *  They reason in every call, also when the user did not ask for thinking. */
+function canReturnEmpty(provider: string | undefined, model: string | undefined): boolean {
+  return isAdaptiveThinkingModel(model)
+    || (!!provider && getModelCaps(provider as AIProviderKey, model).reasons === true);
+}
+
 /** Token budget for synthesis. Adaptive-thinking models get a floor scaled by
  *  effort so thinking can't starve the written answer; others pass through. */
 function thinkingBudget(
@@ -1237,9 +1244,9 @@ ${CONTEXT_CLOSING_INSTRUCTIONS}`;
       // minutes on the same prompt.
       if (
         !split.report.trim() && !split.thoughts.trim()
-        && options?.thinking && isAdaptiveThinkingModel(resolved.model)
+        && canReturnEmpty(resolved.provider, resolved.model)
       ) {
-        console.warn('[Deep Search] synthesis returned empty content — retrying with more headroom (thinking kept on)', {
+        console.warn('[Deep Search] synthesis returned empty content — retrying with more headroom', {
           provider: resolved.provider,
           model: resolved.model,
           effort: options?.effort,
@@ -1269,10 +1276,10 @@ ${CONTEXT_CLOSING_INSTRUCTIONS}`;
       signal: options?.signal,
     };
     let result = await callLLM(REPORT_SYSTEM_PROMPT, userContent, { ...bufferedOpts, maxTokens: effMaxBuf, thinking: options?.thinking });
-    // Same empty-completion safety net as the streaming branch (adaptive
-    // models only): keep thinking on, retry once with more headroom.
-    if (!result.trim() && options?.thinking && isAdaptiveThinkingModel(options?.model)) {
-      console.warn('[Deep Search] synthesis (buffered) returned empty content — retrying with more headroom (thinking kept on)', {
+    // Same empty-completion safety net as the streaming branch (models that
+    // reason only): retry once with more headroom.
+    if (!result.trim() && canReturnEmpty(options?.provider, options?.model)) {
+      console.warn('[Deep Search] synthesis (buffered) returned empty content — retrying with more headroom', {
         provider: options?.provider,
         model: options?.model,
         effort: options?.effort,

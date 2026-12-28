@@ -20,7 +20,7 @@ function configured(overrides: Record<string, unknown> = {}) {
 /** A dashboard v1 blob, as search-interface.tsx writes it (synthetic values). */
 const V1_BLOB = {
   provider: 'anthropic',
-  model: 'claude-sonnet-5',
+  model: 'claude-sonnet-5-6',
   auto: true,
   deep: true,
   rlm: false,
@@ -40,7 +40,7 @@ describe('upgradePresetV1', () => {
     expect(v2.version).toBe(2);
     expect(v2.name).toBe('My Preset');
     expect(v2.provider).toBe('anthropic');
-    expect(v2.model).toBe('claude-sonnet-5');
+    expect(v2.model).toBe('claude-sonnet-5-6');
     expect(v2.deep).toBe(true);
     expect(v2.rlm).toBe(false);
     expect(v2.multiPass).toBe(false);
@@ -55,7 +55,7 @@ describe('upgradePresetV1', () => {
     expect((v2 as unknown as Record<string, unknown>).compareSelections).toBeUndefined();
     // derived routing for the cloud tiers only
     expect(v2.routing?.fast).toBeUndefined();
-    expect(v2.routing?.deep).toEqual({ provider: 'anthropic', model: 'claude-sonnet-5', effort: 'high', thinking: true, maxTokens: 8192 });
+    expect(v2.routing?.deep).toEqual({ provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'high', thinking: true, maxTokens: 8192 });
     expect(v2.routing?.['deep-report']?.multiPass).toBe(false);
     expect(v2.routing?.['deep-rlm']?.useRlm).toBe(true);
   });
@@ -63,6 +63,26 @@ describe('upgradePresetV1', () => {
   it('survives a garbage blob', () => {
     const v2 = upgradePresetV1('x', null);
     expect(v2).toEqual({ version: 2, name: 'x' });
+  });
+});
+
+describe('presets saved with a model that left the catalog', () => {
+  it('a v2 row stays readable and moves to the replacement', () => {
+    const p = readPreset({
+      id: 'p1', name: 'old', version: 2,
+      settings: {
+        version: 2, name: 'old', provider: 'anthropic', model: 'claude-opus-4-8',
+        routing: { deep: { provider: 'anthropic', model: 'claude-sonnet-4-6', effort: 'high' } },
+      },
+    });
+    expect(p.model).toBe('claude-opus-5-5');
+    expect(p.routing?.deep).toMatchObject({ model: 'claude-sonnet-5-6', effort: 'high' });
+  });
+
+  it('a v1 dashboard row keeps its model choice', () => {
+    const p = upgradePresetV1('old', { ...V1_BLOB, model: 'claude-opus-5' });
+    expect(p.model).toBe('claude-opus-5-5');
+    expect(p.routing?.deep?.model).toBe('claude-opus-5-5');
   });
 });
 
@@ -116,7 +136,7 @@ describe('validatePreset (configured providers)', () => {
 
   it('accepts when the key is present in config', async () => {
     configured();
-    const r = await validatePreset({ version: 2, name: 'p', routing: { deep: { provider: 'anthropic', model: 'claude-sonnet-5' } } });
+    const r = await validatePreset({ version: 2, name: 'p', routing: { deep: { provider: 'anthropic', model: 'claude-sonnet-5-6' } } });
     expect(r.ok).toBe(true);
   });
 

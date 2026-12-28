@@ -17,7 +17,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { AI_PROVIDERS, AI_PROVIDER_KEYS, type AIProviderKey } from '@/lib/ai/models';
+import { AI_PROVIDERS, AI_PROVIDER_KEYS, catalogModelId, type AIProviderKey } from '@/lib/ai/models';
 import { isTextGenerationTag } from '@/lib/mcp/model-capabilities';
 
 interface OllamaModelEntry {
@@ -226,12 +226,12 @@ export default function AdminAIServices() {
 
   const handleFallbackProviderChange = (providerKey: string) => {
     setFallbackProvider(providerKey);
-    // When switching providers, default to the first model in the registry
+    // When switching providers, take that provider's default model
     // so we never persist a model that belongs to the wrong provider.
-    const firstModel = AI_PROVIDERS[providerKey as AIProviderKey]?.models[0]?.id ?? '';
-    setFallbackModel(firstModel);
+    const defaultModel = providerKey in AI_PROVIDERS ? catalogModelId(providerKey as AIProviderKey, undefined) : '';
+    setFallbackModel(defaultModel);
     persist(
-      { aiFallbackProvider: providerKey, aiFallbackModel: firstModel },
+      { aiFallbackProvider: providerKey, aiFallbackModel: defaultModel },
       'fallback',
     );
   };

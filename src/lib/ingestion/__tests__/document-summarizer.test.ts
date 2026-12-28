@@ -64,7 +64,7 @@ describe('DocumentSummarizer', () => {
 
     mockCompleteAI.mockResolvedValue({
       content: 'Motion for Summary Judgment filed by Acme Corp.',
-      model: 'llama-3.1-8b-instant',
+      model: 'openai/gpt-oss-20b',
       provider: 'groq',
       usage: { inputTokens: 100, outputTokens: 20 },
     });
@@ -80,7 +80,7 @@ describe('DocumentSummarizer', () => {
     expect(mockCompleteAI).toHaveBeenCalledWith(
       expect.objectContaining({
         provider: 'groq',
-        model: 'llama-3.1-8b-instant',
+        model: 'openai/gpt-oss-20b',
         maxTokens: 100,
         messages: expect.arrayContaining([
           expect.objectContaining({ role: 'system' }),
@@ -190,7 +190,7 @@ describe('DocumentSummarizer', () => {
 
     mockCompleteAI.mockResolvedValue({
       content: 'Summary',
-      model: 'llama-3.1-8b-instant',
+      model: 'openai/gpt-oss-20b',
       provider: 'groq',
       usage: { inputTokens: 50, outputTokens: 10 },
     });
